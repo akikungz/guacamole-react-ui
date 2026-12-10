@@ -5,6 +5,7 @@ import type { ExpectedField } from '../api/types'
 import { useAuth } from '../auth/useAuth'
 import { BrandMark } from '../components/Brand'
 import { AlertTriangleIcon, ExternalLinkIcon } from '../components/Icons'
+import { useBranding } from '../lib/branding'
 
 const DEFAULT_FIELDS: ExpectedField[] = [
   { name: 'username', type: 'USERNAME' },
@@ -30,6 +31,7 @@ function inputTypeFor(field: ExpectedField): string {
 
 export function LoginPage() {
   const { login, signOutReason } = useAuth()
+  const branding = useBranding()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -41,8 +43,8 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    document.title = 'Sign in · Guacamole'
-  }, [])
+    document.title = `Sign in · ${branding.appName || 'Guacamole'}`
+  }, [branding.appName])
 
   const destination = (location.state as { from?: string } | null)?.from || '/'
 
@@ -106,15 +108,27 @@ export function LoginPage() {
           <div className="relative mb-4">
             <div
               className="absolute -inset-6 rounded-full opacity-30 blur-2xl pointer-events-none"
-              style={{ background: 'radial-gradient(circle, hsl(94 52% 52% / 0.5), transparent 70%)' }}
+              style={{
+                background:
+                  'radial-gradient(circle, color-mix(in srgb, var(--color-avocado-500) 55%, transparent), transparent 70%)',
+              }}
             />
             <BrandMark className="relative w-13 h-13" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink-50">Guacamole</h1>
-          <p className="mt-1 text-sm text-ink-400">Sign in to access your remote desktops</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink-50">
+            {branding.appName || 'Guacamole'}
+          </h1>
+          <p className="mt-1 text-sm text-ink-400">
+            {branding.tagline || 'Sign in to access your remote desktops'}
+          </p>
         </div>
 
         <div className="surface p-6 sm:p-7 ring-1 ring-white/8">
+          {branding.loginMessage && (
+            <div className="mb-5 rounded-xl bg-ink-800/80 px-3.5 py-2.5 text-xs text-ink-200 ring-1 ring-white/8 leading-relaxed">
+              {branding.loginMessage}
+            </div>
+          )}
           {signOutReason === 'expired' && !error && !hint && (
             <div className="mb-5 flex items-start gap-2.5 rounded-xl bg-warn-900/70 px-3.5 py-2.5 text-sm text-warn-400 ring-1 ring-warn-400/20">
               <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -224,6 +238,10 @@ export function LoginPage() {
             </div>
           )}
         </div>
+
+        {branding.footerText && (
+          <p className="mt-5 text-center text-xs text-ink-400">{branding.footerText}</p>
+        )}
       </div>
     </div>
   )

@@ -1,6 +1,33 @@
 import clsx from 'clsx'
+import { useBranding } from '../lib/branding'
 
-export function BrandMark({ className = 'w-8 h-8' }: { className?: string }) {
+export function BrandMark({
+  className = 'w-8 h-8',
+  logoOverride,
+}: {
+  className?: string
+  logoOverride?: string
+}) {
+  const branding = useBranding()
+  const logoSrc = logoOverride !== undefined ? logoOverride : branding.logoUrl
+
+  if (logoSrc) {
+    return (
+      <span
+        className={clsx(
+          'inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-850 ring-1 ring-white/10 p-1',
+          className,
+        )}
+      >
+        <img
+          src={logoSrc}
+          alt=""
+          className="h-full w-full object-contain"
+        />
+      </span>
+    )
+  }
+
   return (
     <svg
       viewBox="0 0 64 64"
@@ -9,8 +36,8 @@ export function BrandMark({ className = 'w-8 h-8' }: { className?: string }) {
     >
       <defs>
         <linearGradient id="guac-mark" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#a3d977" />
-          <stop offset="1" stopColor="#5fa83a" />
+          <stop offset="0" stopColor="var(--color-avocado-300, #a3d977)" />
+          <stop offset="1" stopColor="var(--color-avocado-600, #5fa83a)" />
         </linearGradient>
       </defs>
       <rect width="64" height="64" rx="16" fill="#171f1b" />

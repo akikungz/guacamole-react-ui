@@ -10,11 +10,13 @@ import {
   HistoryIcon,
   LayersIcon,
   MonitorIcon,
+  PaletteIcon,
   SlidersIcon,
   UserIcon,
   UsersIcon,
 } from '../components/Icons'
 import { canAdminDataSource } from '../lib/adminHelpers'
+import { BrandingTab } from './settings/BrandingTab'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
 import { HistoryTab } from './settings/HistoryTab'
 import { PreferencesTab } from './settings/PreferencesTab'
@@ -24,6 +26,7 @@ import { UsersAdminTab } from './settings/UsersAdminTab'
 
 type SettingsTabId =
   | 'preferences'
+  | 'branding'
   | 'sessions'
   | 'history'
   | 'connections'
@@ -68,6 +71,7 @@ export function SettingsPage() {
     isAdmin
 
   const activeTab: SettingsTabId =
+    rawTab === 'branding' ||
     rawTab === 'history' ||
     rawTab === 'connections' ||
     rawTab === 'templates' ||
@@ -83,6 +87,7 @@ export function SettingsPage() {
 
   const tabs: Array<{ id: SettingsTabId; label: string; icon: typeof SlidersIcon; visible: boolean }> = [
     { id: 'preferences', label: 'Preferences', icon: SlidersIcon, visible: true },
+    { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: true },
     { id: 'sessions', label: 'Active sessions', icon: ActivityIcon, visible: true },
     { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
@@ -98,11 +103,11 @@ export function SettingsPage() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-ink-50">Settings</h1>
             <p className="mt-1 text-sm text-ink-400">
-              Manage personal preferences, session history, connections, templates, users, and permissions.
+              Manage preferences, organization branding, session history, connections, templates, users, and permissions.
             </p>
           </div>
 
-          {editableDataSources.length > 1 && activeTab !== 'preferences' && (
+          {editableDataSources.length > 1 && activeTab !== 'preferences' && activeTab !== 'branding' && (
             <div className="flex items-center gap-2">
               <span className="text-xs text-ink-400">Data source</span>
               <select
@@ -136,8 +141,8 @@ export function SettingsPage() {
               const href =
                 id === 'sessions'
                   ? '/sessions'
-                  : id === 'preferences'
-                    ? '/settings/preferences'
+                  : id === 'preferences' || id === 'branding'
+                    ? `/settings/${id}`
                     : `/settings/${encodeURIComponent(dataSource)}/${id}`
               return (
                 <Link
@@ -162,6 +167,7 @@ export function SettingsPage() {
         {/* Active tab content */}
         <div role="tabpanel">
           {activeTab === 'preferences' && <PreferencesTab />}
+          {activeTab === 'branding' && <BrandingTab />}
           {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
           {activeTab === 'connections' && (
             <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />

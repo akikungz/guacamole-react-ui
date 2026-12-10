@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/useAuth'
 import { BrandMark } from './components/Brand'
+import { useBrandingBootstrap } from './lib/branding'
 import { I18nProvider } from './lib/i18n'
 import { ActiveSessionsPage } from './pages/ActiveSessionsPage'
 import { ClientPage } from './pages/ClientPage'
@@ -56,6 +57,7 @@ function PublicOnly({ children }: { children: ReactNode }) {
 }
 
 export function App() {
+  useBrandingBootstrap()
   return (
     <QueryClientProvider client={queryClient}>
       <I18nProvider>

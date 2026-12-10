@@ -147,8 +147,50 @@
   }
   .field:focus {
     @apply bg-ink-950;
-    box-shadow: 0 0 0 1px var(--color-avocado-500) inset, 0 0 0 4px hsl(94 46% 52% / 0.14);
+    box-shadow: 0 0 0 1px var(--color-avocado-500) inset, 0 0 0 4px color-mix(in srgb, var(--color-avocado-500) 20%, transparent);
   }
+}
+
+/* Light-mode refinements for surfaces, borders, and primary buttons */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --shadow-raised: 0 1px 2px hsl(210 20% 20% / 0.06), 0 6px 20px -10px hsl(210 20% 20% / 0.12);
+  --shadow-float: 0 18px 48px -12px hsl(210 25% 15% / 0.2), 0 2px 8px -2px hsl(210 20% 20% / 0.08);
+  --color-danger-400: hsl(6 74% 46%);
+  --color-danger-500: hsl(6 74% 52%);
+  --color-danger-900: hsl(6 80% 94%);
+  --color-warn-400: hsl(34 86% 38%);
+  --color-warn-900: hsl(38 90% 93%);
+}
+:root[data-theme='light'] .grain::before {
+  opacity: 0.025;
+}
+:root[data-theme='light'] .hairline {
+  border-color: hsl(210 15% 15% / 0.09);
+}
+:root[data-theme='light'] .surface {
+  background-image: none;
+  border: 1px solid hsl(210 15% 15% / 0.08);
+}
+:root[data-theme='light'] .surface-float {
+  background: #ffffff;
+  background-image: none;
+  border: 1px solid hsl(210 15% 15% / 0.1);
+}
+:root[data-theme='light'] .field {
+  background: #ffffff;
+  box-shadow: 0 0 0 1px hsl(210 15% 15% / 0.14) inset;
+}
+:root[data-theme='light'] .field:hover {
+  box-shadow: 0 0 0 1px hsl(210 15% 15% / 0.24) inset;
+}
+:root[data-theme='light'] .bg-avocado-500 {
+  color: #ffffff;
+}
+:root[data-theme='light'] .ring-white\/7,
+:root[data-theme='light'] .ring-white\/8,
+:root[data-theme='light'] .ring-white\/10 {
+  --tw-ring-color: hsl(210 15% 15% / 0.1);
 }
 
 /* The Guacamole display element manages its own sizing; keep it crisp. */

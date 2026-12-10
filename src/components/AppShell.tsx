@@ -4,6 +4,7 @@ import clsx from 'clsx'
 import { changePassword } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import { useAuth, useSession } from '../auth/useAuth'
+import { useBranding } from '../lib/branding'
 import { initials } from '../lib/format'
 import { BrandMark } from './Brand'
 import {
@@ -20,6 +21,7 @@ import {
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth()
   const session = useSession()
+  const branding = useBranding()
   const [menuOpen, setMenuOpen] = useState(false)
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -57,10 +59,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <BrandMark className="w-8 h-8 transition-transform duration-200 group-hover:scale-[1.04]" />
               <div className="leading-tight">
                 <span className="block text-[0.9375rem] font-semibold tracking-tight text-ink-50">
-                  Guacamole
+                  {branding.appName || 'Guacamole'}
                 </span>
                 <span className="hidden sm:block text-[0.6875rem] text-ink-400">
-                  Remote Desktop Gateway
+                  {branding.tagline || 'Remote Desktop Gateway'}
                 </span>
               </div>
             </Link>
@@ -148,6 +150,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-7 sm:px-6 sm:py-9">{children}</main>
+
+      {branding.footerText && (
+        <footer className="border-t hairline bg-ink-900/60 py-3 px-4 text-center text-xs text-ink-400">
+          {branding.footerText}
+        </footer>
+      )}
 
       {passwordModalOpen && (
         <ChangePasswordModal
