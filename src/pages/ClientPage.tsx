@@ -1,0 +1,899 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import clsx from 'clsx'
+import { getConnection, getConnectionGroup } from '../api/endpoints'
+import { useAuth, useSession } from '../auth/useAuth'
+import { FileBrowser } from '../components/FileBrowser'
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  CheckIcon,
+  ClipboardIcon,
+  FolderIcon,
+  KeyboardIcon,
+  LogOutIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  MinusIcon,
+  PlusIcon,
+  PowerIcon,
+  RefreshIcon,
+  SlidersIcon,
+  TrashIcon,
+  UploadIcon,
+  UsersIcon,
+  XIcon,
+} from '../components/Icons'
+import { ProtocolBadge } from '../components/ProtocolBadge'
+import { KEYSYMS, useGuacamoleClient, type TouchInputMode } from '../guacamole/useGuacamoleClient'
+import { formatStatusCode } from '../guacamole/statusMessages'
+import { ClientTypes, decodeClientId } from '../lib/clientIdentifier'
+import { formatBytes } from '../lib/format'
+import { recordRecent } from '../lib/recentConnections'
+
+type DrawerTab = 'session' | 'clipboard' | 'input' | 'files'
+
+const SHORTCUTS: Array<{ label: string; keys: number[] }> = [
+  { label: 'Ctrl + Alt + Del', keys: [KEYSYMS.CTRL_L, KEYSYMS.ALT_L, KEYSYMS.DELETE] },
+  { label: 'Esc', keys: [KEYSYMS.ESCAPE] },
+  { label: 'Tab', keys: [KEYSYMS.TAB] },
+  { label: 'Alt + Tab', keys: [KEYSYMS.ALT_L, KEYSYMS.TAB] },
+  { label: 'Ctrl + C', keys: [KEYSYMS.CTRL_L, KEYSYMS.C] },
+  { label: 'Ctrl + V', keys: [KEYSYMS.CTRL_L, KEYSYMS.V] },
+  { label: 'Ctrl + L', keys: [KEYSYMS.CTRL_L, KEYSYMS.L] },
+  { label: 'Super / Win', keys: [KEYSYMS.SUPER_L] },
+]
+
+export function ClientPage() {
+  const { id: rawId = '' } = useParams()
+  const navigate = useNavigate()
+  const { logout } = useAuth()
+  const session = useSession()
+
+  const identifier = useMemo(() => decodeClientId(rawId), [rawId])
+
+  if (!identifier) {
+    return (
+      <div className="min-h-full flex items-center justify-center bg-ink-950 p-6">
+        <div className="surface-float max-w-md w-full p-7 text-center ring-1 ring-white/10">
+          <AlertTriangleIcon className="mx-auto mb-3 w-8 h-8 text-danger-400" />
+          <h1 className="text-lg font-semibold text-ink-50">Invalid connection link</h1>
+          <p className="mt-1.5 text-sm text-ink-400">
+            The connection identifier in this URL could not be decoded.
+          </p>
+          <Link
+            to="/"
+            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-avocado-500 px-4 py-2 text-sm font-semibold text-ink-950 hover:bg-avocado-400"
+          >
+            <ArrowLeftIcon className="w-4 h-4" />
+            Back to connections
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <ClientWorkspace
+      identifier={identifier}
+      token={session.authToken}
+      username={session.username}
+      onBackHome={() => navigate('/')}
+      onLogout={() => void logout()}
+    />
+  )
+}
+
+function ClientWorkspace({
+  identifier,
+  token,
+  username,
+  onBackHome,
+  onLogout,
+}: {
+  identifier: NonNullable<ReturnType<typeof decodeClientId>>
+  token: string
+  username: string
+  onBackHome: () => void
+  onLogout: () => void
+}) {
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const displayHostRef = useRef<HTMLDivElement>(null)
+  const uploadInputRef = useRef<HTMLInputElement>(null)
+
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [activeTab, setActiveTab] = useState<DrawerTab>('session')
+  const [touchMode, setTouchMode] = useState<TouchInputMode>('touchpad')
+  const [remoteTitle, setRemoteTitle] = useState<string | null>(null)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const [clipboardCopiedFeedback, setClipboardCopiedFeedback] = useState(false)
+
+  // Fetch metadata (name & protocol) for the connection or group.
+  const metaQuery = useQuery({
+    queryKey: ['client-meta', identifier.dataSource, identifier.type, identifier.id],
+    queryFn: async () => {
+      if (identifier.type === ClientTypes.CONNECTION) {
+        const c = await getConnection(identifier.dataSource, identifier.id)
+        return { name: c.name, protocol: c.protocol }
+      }
+      if (identifier.type === ClientTypes.CONNECTION_GROUP) {
+        const g = await getConnectionGroup(identifier.dataSource, identifier.id)
+        return { name: g.name, protocol: 'balancing' }
+      }
+      return { name: `Session ${identifier.id}`, protocol: undefined }
+    },
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  const displayName = remoteTitle || metaQuery.data?.name || 'Remote session'
+  const protocol = metaQuery.data?.protocol
+
+  useEffect(() => {
+    document.title = `${displayName} · Guacamole`
+  }, [displayName])
+
+  // Record in local recent connections whenever metadata resolves.
+  useEffect(() => {
+    if (identifier.type === ClientTypes.ACTIVE_CONNECTION) return
+    if (!metaQuery.data?.name) return
+    recordRecent(username, {
+      identifier,
+      name: metaQuery.data.name,
+      protocol: metaQuery.data.protocol,
+    })
+  }, [username, identifier, metaQuery.data])
+
+  const handleThumbnail = useCallback(
+    (thumbnail: string) => {
+      if (identifier.type === ClientTypes.ACTIVE_CONNECTION) return
+      recordRecent(username, {
+        identifier,
+        name: metaQuery.data?.name || remoteTitle || 'Remote session',
+        protocol: metaQuery.data?.protocol,
+        thumbnail,
+      })
+    },
+    [username, identifier, metaQuery.data, remoteTitle],
+  )
+
+  const toggleMenu = useCallback(() => setDrawerOpen((o) => !o), [])
+
+  const guac = useGuacamoleClient({
+    identifier,
+    token,
+    displayHostRef,
+    viewportRef,
+    inputPaused: drawerOpen,
+    touchMode,
+    onToggleMenu: toggleMenu,
+    onThumbnail: handleThumbnail,
+    onRemoteTitle: setRemoteTitle,
+  })
+
+  // Track fullscreen changes.
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {})
+    } else {
+      document.exitFullscreen?.().catch(() => {})
+    }
+  }
+
+  // Drag-and-drop file upload anywhere over the canvas.
+  const handleDragOver = (e: DragEvent) => {
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault()
+      setDraggingFiles(true)
+    }
+  }
+  const handleDragLeave = (e: DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    setDraggingFiles(false)
+  }
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault()
+    setDraggingFiles(false)
+    if (e.dataTransfer.files?.length && guac.phase === 'connected') {
+      guac.uploadFiles(e.dataTransfer.files)
+      setActiveTab('files')
+      setDrawerOpen(true)
+    }
+  }
+
+  const activeUploads = guac.uploads.filter((u) => u.state === 'uploading').length
+  const showOverlay = guac.phase !== 'connected'
+
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden bg-ink-950 select-none"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Remote display viewport */}
+      <div
+        ref={viewportRef}
+        className={clsx(
+          'h-full w-full flex items-center justify-center',
+          guac.autoFit ? 'overflow-hidden' : 'overflow-auto',
+        )}
+      >
+        <div
+          ref={displayHostRef}
+          className="guac-display cursor-none outline-none"
+          aria-label={`Remote session display for ${displayName}`}
+        />
+      </div>
+
+      {/* Unobtrusive top floating control pill */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex justify-center pt-2.5 px-3">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink-900/85 px-2.5 py-1 text-xs text-ink-200 shadow-lg ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200 opacity-75 hover:opacity-100 focus-within:opacity-100">
+          <span
+            className={clsx(
+              'h-2 w-2 rounded-full',
+              guac.phase === 'connected' && !guac.unstable && 'bg-avocado-400',
+              guac.phase === 'connected' && guac.unstable && 'bg-warn-400 animate-pulse',
+              (guac.phase === 'connecting' || guac.phase === 'waiting') && 'bg-info-400 animate-pulse',
+              (guac.phase === 'disconnected' ||
+                guac.phase === 'client_error' ||
+                guac.phase === 'tunnel_error') &&
+                'bg-danger-400',
+            )}
+          />
+          <span className="max-w-44 truncate font-medium text-ink-100">{displayName}</span>
+          {guac.unstable && (
+            <span className="rounded-full bg-warn-900/90 px-2 py-0.5 text-[0.65rem] font-medium text-warn-400">
+              Unstable
+            </span>
+          )}
+          {guac.joinedUsers.length > 0 && (
+            <span
+              title={`Connected users: ${guac.joinedUsers.join(', ')}`}
+              className="inline-flex items-center gap-1 rounded-full bg-ink-800 px-2 py-0.5 text-[0.6875rem] text-ink-300"
+            >
+              <UsersIcon className="w-3 h-3 text-avocado-400" />
+              {guac.joinedUsers.length}
+            </span>
+          )}
+          {activeUploads > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-avocado-900/80 px-2 py-0.5 text-[0.6875rem] text-avocado-300">
+              <UploadIcon className="w-3 h-3 animate-bounce" />
+              {activeUploads}
+            </span>
+          )}
+          <span className="mx-0.5 h-3.5 w-px bg-white/10" />
+          <button
+            id="client-menu-toggle"
+            type="button"
+            onClick={toggleMenu}
+            title="Open session menu (Ctrl+Alt+Shift)"
+            className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 px-2.5 py-0.5 font-medium text-ink-100 hover:bg-avocado-500 hover:text-ink-950 transition-colors"
+          >
+            <SlidersIcon className="w-3 h-3" />
+            <span>Menu</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            className="rounded-full p-1 text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
+          >
+            {isFullscreen ? <MinimizeIcon className="w-3.5 h-3.5" /> : <MaximizeIcon className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Drag-and-drop overlay */}
+      {draggingFiles && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm">
+          <div className="surface-float flex flex-col items-center gap-3 px-10 py-8 ring-2 ring-avocado-500/60">
+            <UploadIcon className="w-10 h-10 text-avocado-400" />
+            <div className="text-base font-semibold text-ink-50">Drop files to upload</div>
+            <p className="text-xs text-ink-400">Files will be streamed directly to the remote session.</p>
+          </div>
+        </div>
+      )}
+
+      {/* Control Drawer (Ctrl+Alt+Shift) */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-30 flex bg-black/50 backdrop-blur-[2px] animate-[fade-in_140ms_ease-out]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen(false)
+          }}
+        >
+          <aside
+            aria-label="Session controls"
+            className="flex h-full w-full max-w-sm flex-col bg-ink-900 border-r hairline shadow-2xl animate-[slide-in-left_200ms_ease-out]"
+          >
+            {/* Drawer header */}
+            <div className="flex items-center justify-between gap-3 border-b hairline px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-sm font-semibold text-ink-50">{displayName}</h2>
+                  {protocol && <ProtocolBadge protocol={protocol} />}
+                </div>
+                <p className="mt-0.5 text-[0.6875rem] text-ink-400 font-mono">
+                  Toggle with Ctrl+Alt+Shift
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close session menu"
+                className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+              >
+                <XIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Drawer tabs */}
+            <div className="grid grid-cols-4 gap-1 border-b hairline bg-ink-950/40 p-1.5" role="tablist">
+              {(
+                [
+                  { id: 'session', label: 'Session', icon: SlidersIcon },
+                  { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
+                  { id: 'input', label: 'Input', icon: KeyboardIcon },
+                  { id: 'files', label: 'Files', icon: FolderIcon },
+                ] as const
+              ).map(({ id, label, icon: TabIcon }) => (
+                <button
+                  key={id}
+                  role="tab"
+                  type="button"
+                  aria-selected={activeTab === id}
+                  onClick={() => setActiveTab(id)}
+                  className={clsx(
+                    'flex flex-col items-center gap-1 rounded-lg py-1.5 text-[0.6875rem] font-medium transition-colors',
+                    activeTab === id
+                      ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                      : 'text-ink-400 hover:bg-ink-850 hover:text-ink-200',
+                  )}
+                >
+                  <TabIcon className="w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Drawer body */}
+            <div role="tabpanel" className="flex-1 overflow-y-auto p-4 space-y-5 select-text">
+              {activeTab === 'session' && (
+                <>
+                  <section className="space-y-2.5">
+                    <h3 className="eyebrow">Display</h3>
+                    <div className="rounded-xl bg-ink-950/70 p-3 ring-1 ring-white/7 space-y-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-ink-400">Resolution</span>
+                        <span className="font-mono text-ink-200">
+                          {guac.displaySize.width && guac.displaySize.height
+                            ? `${guac.displaySize.width} × ${guac.displaySize.height}`
+                            : 'Negotiating…'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-ink-400">Zoom</span>
+                        <span className="font-mono text-ink-200">{Math.round(guac.scale * 100)}%</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={guac.zoomOut}
+                          aria-label="Zoom out"
+                          className="rounded-lg bg-ink-800 p-2 text-ink-200 hover:bg-ink-700"
+                        >
+                          <MinusIcon className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => guac.setAutoFit(true)}
+                          className={clsx(
+                            'flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                            guac.autoFit
+                              ? 'bg-avocado-500/20 text-avocado-300 ring-1 ring-avocado-500/40'
+                              : 'bg-ink-800 text-ink-300 hover:bg-ink-700',
+                          )}
+                        >
+                          Auto-fit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={guac.resetZoom100}
+                          className={clsx(
+                            'rounded-lg px-2.5 py-1.5 text-xs font-mono font-medium transition-colors',
+                            !guac.autoFit && Math.abs(guac.scale - 1) < 0.01
+                              ? 'bg-avocado-500/20 text-avocado-300 ring-1 ring-avocado-500/40'
+                              : 'bg-ink-800 text-ink-300 hover:bg-ink-700',
+                          )}
+                        >
+                          100%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={guac.zoomIn}
+                          aria-label="Zoom in"
+                          className="rounded-lg bg-ink-800 p-2 text-ink-200 hover:bg-ink-700"
+                        >
+                          <PlusIcon className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="space-y-2">
+                    <h3 className="eyebrow">Session actions</h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleFullscreen}
+                        className="flex items-center justify-center gap-2 rounded-xl bg-ink-850 px-3 py-2.5 text-xs font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800"
+                      >
+                        {isFullscreen ? (
+                          <MinimizeIcon className="w-4 h-4 text-ink-400" />
+                        ) : (
+                          <MaximizeIcon className="w-4 h-4 text-ink-400" />
+                        )}
+                        {isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawerOpen(false)
+                          guac.reconnect()
+                        }}
+                        className="flex items-center justify-center gap-2 rounded-xl bg-ink-850 px-3 py-2.5 text-xs font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800"
+                      >
+                        <RefreshIcon className="w-4 h-4 text-ink-400" />
+                        Reconnect
+                      </button>
+                    </div>
+                  </section>
+
+                  {guac.joinedUsers.length > 0 && (
+                    <section className="space-y-2">
+                      <h3 className="eyebrow">Joined users</h3>
+                      <div className="rounded-xl bg-ink-950/70 px-3 py-2.5 ring-1 ring-white/7 text-xs font-mono text-ink-200 space-y-1">
+                        {guac.joinedUsers.map((u) => (
+                          <div key={u}>{u}</div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+
+              {activeTab === 'clipboard' && (
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="eyebrow">Remote clipboard</h3>
+                    <button
+                      type="button"
+                      onClick={() => void guac.syncBrowserClipboardToRemote()}
+                      className="text-xs font-medium text-avocado-300 hover:text-avocado-200"
+                    >
+                      Sync from browser
+                    </button>
+                  </div>
+                  <p className="text-xs text-ink-400">
+                    Text copied inside the remote session appears below. Editing or pasting here sends it
+                    immediately to the remote clipboard.
+                  </p>
+                  <textarea
+                    id="remote-clipboard-input"
+                    rows={10}
+                    value={guac.clipboard}
+                    onChange={(e) => guac.sendClipboardToRemote(e.target.value)}
+                    placeholder="Clipboard is empty…"
+                    className="field font-mono text-xs resize-y"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(guac.clipboard)
+                          setClipboardCopiedFeedback(true)
+                          window.setTimeout(() => setClipboardCopiedFeedback(false), 1500)
+                        } catch {
+                          /* clipboard unavailable */
+                        }
+                      }}
+                      disabled={!guac.clipboard}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 px-3 py-1.5 text-xs font-medium text-ink-100 hover:bg-ink-700 disabled:opacity-40"
+                    >
+                      {clipboardCopiedFeedback ? (
+                        <>
+                          <CheckIcon className="w-3.5 h-3.5 text-avocado-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <ClipboardIcon className="w-3.5 h-3.5" />
+                          Copy to local clipboard
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => guac.sendClipboardToRemote('')}
+                      disabled={!guac.clipboard}
+                      className="text-xs text-ink-400 hover:text-ink-200 disabled:opacity-40"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {activeTab === 'input' && (
+                <>
+                  <section className="space-y-2.5">
+                    <h3 className="eyebrow">Key shortcuts</h3>
+                    <p className="text-xs text-ink-400">
+                      Send combinations that your browser or OS would otherwise intercept.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {SHORTCUTS.map((s) => (
+                        <button
+                          key={s.label}
+                          type="button"
+                          onClick={() => {
+                            guac.sendKeyCombo(s.keys)
+                            setDrawerOpen(false)
+                          }}
+                          className="rounded-xl bg-ink-850 px-3 py-2 text-xs font-mono font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800 hover:ring-avocado-500/40 transition-colors"
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="space-y-2.5">
+                    <h3 className="eyebrow">Touch emulation</h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          {
+                            id: 'touchpad',
+                            title: 'Touchpad',
+                            desc: 'Drag to move pointer, tap to click',
+                          },
+                          {
+                            id: 'touchscreen',
+                            title: 'Touchscreen',
+                            desc: 'Tap directly where you want to click',
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setTouchMode(opt.id)}
+                          className={clsx(
+                            'rounded-xl p-3 text-left ring-1 transition-colors',
+                            touchMode === opt.id
+                              ? 'bg-avocado-900/60 ring-avocado-500/50 text-ink-50'
+                              : 'bg-ink-850 ring-white/7 text-ink-300 hover:bg-ink-800',
+                          )}
+                        >
+                          <div className="text-xs font-semibold">{opt.title}</div>
+                          <div className="mt-0.5 text-[0.6875rem] text-ink-400 leading-snug">
+                            {opt.desc}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {activeTab === 'files' && (
+                <>
+                  <section className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h3 className="eyebrow">Upload files</h3>
+                      {guac.uploads.some((u) => u.state !== 'uploading') && (
+                        <button
+                          type="button"
+                          onClick={guac.clearCompletedUploads}
+                          className="inline-flex items-center gap-1 text-xs text-ink-400 hover:text-ink-200"
+                        >
+                          <TrashIcon className="w-3 h-3" />
+                          Clear finished
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      ref={uploadInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          guac.uploadFiles(e.target.files)
+                          e.target.value = ''
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={guac.phase !== 'connected'}
+                      onClick={() => uploadInputRef.current?.click()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-ink-600 bg-ink-950/60 px-4 py-4 text-xs font-medium text-ink-200 transition-colors hover:border-avocado-500/60 hover:text-avocado-300 disabled:opacity-40"
+                    >
+                      <UploadIcon className="w-4 h-4" />
+                      Choose files or drop anywhere on screen
+                    </button>
+
+                    {guac.uploads.length > 0 && (
+                      <div className="space-y-2">
+                        {guac.uploads.map((u) => {
+                          const pct = u.size > 0 ? Math.min(100, Math.round((u.uploaded / u.size) * 100)) : 100
+                          return (
+                            <div
+                              key={u.id}
+                              className="rounded-xl bg-ink-950/70 px-3 py-2.5 ring-1 ring-white/7 text-xs space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate font-mono text-ink-100">{u.filename}</span>
+                                <span className="shrink-0 text-[0.6875rem] text-ink-400">
+                                  {u.state === 'done'
+                                    ? formatBytes(u.size)
+                                    : u.state === 'error'
+                                      ? 'Failed'
+                                      : `${pct}%`}
+                                </span>
+                              </div>
+                              {u.state === 'uploading' && (
+                                <div className="h-1 w-full overflow-hidden rounded-full bg-ink-800">
+                                  <div
+                                    className="h-full bg-avocado-400 transition-[width] duration-150"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              )}
+                              {u.state === 'done' && (
+                                <div className="flex items-center gap-1 text-[0.6875rem] text-avocado-300">
+                                  <CheckIcon className="w-3 h-3" />
+                                  Uploaded
+                                </div>
+                              )}
+                              {u.state === 'error' && (
+                                <div className="text-[0.6875rem] text-danger-400">{u.error}</div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="space-y-2.5">
+                    <h3 className="eyebrow">Remote filesystems</h3>
+                    {guac.filesystems.length === 0 ? (
+                      <div className="rounded-xl bg-ink-950/60 px-3.5 py-5 text-center text-xs text-ink-400 ring-1 ring-white/7">
+                        No remote filesystem exposed by this connection. Enable SFTP or RDP drive
+                        redirection in the connection settings to browse files.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {guac.filesystems.map((fs) => (
+                          <FileBrowser
+                            key={fs.id}
+                            filesystem={fs}
+                            tunnelUuid={guac.tunnelUuid}
+                            onUploadToDirectory={(files, filesystem, directory) =>
+                              guac.uploadFiles(files, { filesystem, directory })
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+            </div>
+
+            {/* Drawer footer */}
+            <div className="border-t hairline bg-ink-950/50 p-3 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  guac.disconnect()
+                  onBackHome()
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800 hover:text-ink-50"
+              >
+                <ArrowLeftIcon className="w-3.5 h-3.5" />
+                Connections
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false)
+                  guac.disconnect()
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-danger-900/80 px-3 py-2 text-xs font-semibold text-danger-400 ring-1 ring-danger-500/30 hover:bg-danger-900"
+              >
+                <PowerIcon className="w-3.5 h-3.5" />
+                Disconnect
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Interactive required parameters prompt (e.g. SSH/RDP credentials requested by guacd) */}
+      {guac.requiredParams && guac.requiredParams.length > 0 && (
+        <RequiredParamsModal
+          params={guac.requiredParams}
+          onSubmit={guac.submitRequiredParams}
+          onCancel={onBackHome}
+        />
+      )}
+
+      {/* Connection status / error overlay */}
+      {showOverlay && (
+        <div className="fixed inset-0 z-25 flex items-center justify-center bg-ink-950/85 p-4 backdrop-blur-sm animate-[fade-in_160ms_ease-out]">
+          <div className="surface-float w-full max-w-md p-7 ring-1 ring-white/10 text-center animate-[rise-in_200ms_ease-out]">
+            {guac.phase === 'connecting' || guac.phase === 'waiting' ? (
+              <>
+                <div className="mx-auto mb-4 h-10 w-10 rounded-full border-2 border-ink-700 border-t-avocado-400 animate-spin" />
+                <h1 className="text-base font-semibold text-ink-50">
+                  {guac.phase === 'connecting' ? 'Connecting to Guacamole…' : 'Waiting for remote desktop…'}
+                </h1>
+                <p className="mt-1.5 text-sm text-ink-400">{displayName}</p>
+                <button
+                  type="button"
+                  onClick={onBackHome}
+                  className="mt-6 rounded-xl bg-ink-800 px-4 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/10 hover:bg-ink-700"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <div
+                  className={clsx(
+                    'mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl ring-1',
+                    guac.error
+                      ? 'bg-danger-900/80 text-danger-400 ring-danger-500/30'
+                      : 'bg-ink-800 text-ink-300 ring-white/10',
+                  )}
+                >
+                  {guac.error ? <AlertTriangleIcon className="w-5 h-5" /> : <PowerIcon className="w-5 h-5" />}
+                </div>
+                <h1 className="text-base font-semibold text-ink-50">
+                  {guac.error ? 'Connection error' : 'Disconnected'}
+                </h1>
+                <p className="mt-2 text-sm text-ink-300 leading-relaxed">
+                  {guac.error?.message ?? `You have been disconnected from ${displayName}.`}
+                </p>
+                {guac.error?.code != null && (
+                  <p className="mt-2 font-mono text-xs text-ink-500">
+                    Status {formatStatusCode(guac.error.code)}
+                  </p>
+                )}
+                {guac.reconnectIn !== null && (
+                  <p className="mt-3 text-xs text-avocado-300">
+                    Reconnecting automatically in {guac.reconnectIn}s…
+                  </p>
+                )}
+
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (metaQuery.isError) void metaQuery.refetch()
+                      guac.reconnect()
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 transition-colors"
+                  >
+                    <RefreshIcon className="w-3.5 h-3.5" />
+                    Reconnect
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBackHome}
+                    className="inline-flex items-center gap-2 rounded-xl bg-ink-800 px-4 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/10 hover:bg-ink-700 transition-colors"
+                  >
+                    <ArrowLeftIcon className="w-3.5 h-3.5" />
+                    Connections
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
+                  >
+                    <LogOutIcon className="w-3.5 h-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RequiredParamsModal({
+  params,
+  onSubmit,
+  onCancel,
+}: {
+  params: string[]
+  onSubmit: (values: Record<string, string>) => void
+  onCancel: () => void
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(params.map((p) => [p, ''])),
+  )
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    onSubmit(values)
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+      <div className="surface-float w-full max-w-sm p-6 ring-1 ring-white/10 animate-[rise-in_180ms_ease-out]">
+        <h2 className="text-base font-semibold text-ink-50">Credentials required</h2>
+        <p className="mt-1 text-xs text-ink-400">
+          The remote host requested additional parameters to continue connecting.
+        </p>
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+          {params.map((name, i) => {
+            const isSecret = /pass|secret|key|pin|token/i.test(name)
+            return (
+              <div key={name}>
+                <label
+                  htmlFor={`param-${name}`}
+                  className="block text-xs font-medium text-ink-300 mb-1 capitalize"
+                >
+                  {name.replace(/[-_]+/g, ' ')}
+                </label>
+                <input
+                  id={`param-${name}`}
+                  type={isSecret ? 'password' : 'text'}
+                  autoFocus={i === 0}
+                  value={values[name] ?? ''}
+                  onChange={(e) => setValues((v) => ({ ...v, [name]: e.target.value }))}
+                  required
+                  className="field"
+                />
+              </div>
+            )
+          })}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-xl px-3.5 py-2 text-xs font-medium text-ink-300 hover:bg-ink-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400"
+            >
+              Continue
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

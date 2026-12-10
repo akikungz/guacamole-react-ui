@@ -1,0 +1,169 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import 'tailwindcss';
+
+/* ---------------------------------------------------------------------------
+ * Design tokens
+ * Graphite surfaces with a faint green cast, avocado accent.
+ * ------------------------------------------------------------------------- */
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --color-ink-950: hsl(150 14% 5%);
+  --color-ink-900: hsl(150 12% 7%);
+  --color-ink-850: hsl(150 10% 9%);
+  --color-ink-800: hsl(150 9% 11.5%);
+  --color-ink-700: hsl(150 7% 16%);
+  --color-ink-600: hsl(150 6% 22%);
+  --color-ink-500: hsl(150 5% 34%);
+  --color-ink-400: hsl(150 5% 52%);
+  --color-ink-300: hsl(150 6% 66%);
+  --color-ink-200: hsl(150 8% 80%);
+  --color-ink-100: hsl(150 12% 91%);
+  --color-ink-50: hsl(150 20% 97%);
+
+  --color-avocado-300: hsl(92 62% 74%);
+  --color-avocado-400: hsl(92 52% 63%);
+  --color-avocado-500: hsl(94 46% 52%);
+  --color-avocado-600: hsl(96 48% 40%);
+  --color-avocado-700: hsl(98 50% 28%);
+  --color-avocado-900: hsl(100 40% 12%);
+
+  --color-pit: hsl(28 42% 30%);
+
+  --color-danger-400: hsl(8 82% 68%);
+  --color-danger-500: hsl(6 72% 58%);
+  --color-danger-900: hsl(6 45% 14%);
+  --color-warn-400: hsl(38 88% 64%);
+  --color-warn-900: hsl(38 45% 13%);
+  --color-info-400: hsl(205 80% 68%);
+
+  --shadow-raised: 0 1px 0 0 hsl(0 0% 100% / 0.04) inset, 0 1px 2px hsl(150 30% 2% / 0.5),
+    0 8px 24px -12px hsl(150 30% 2% / 0.6);
+  --shadow-float: 0 1px 0 0 hsl(0 0% 100% / 0.05) inset, 0 24px 64px -16px hsl(150 40% 2% / 0.85),
+    0 4px 16px -4px hsl(150 40% 2% / 0.5);
+
+  --animate-fade-in: fade-in 180ms ease-out both;
+  --animate-rise-in: rise-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-slide-in-left: slide-in-left 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-pulse-soft: pulse-soft 1.6s ease-in-out infinite;
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes rise-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes slide-in-left {
+    from { opacity: 0; transform: translateX(-16px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes pulse-soft {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 1; }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-ink-900 text-ink-100 font-sans;
+    font-feature-settings: 'cv11', 'ss01', 'ss03';
+    letter-spacing: -0.006em;
+  }
+
+  ::selection {
+    background: hsl(94 46% 52% / 0.35);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-avocado-400);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-600) transparent;
+  }
+}
+
+@layer components {
+  /* Subtle film-grain texture so large surfaces don't look flat. */
+  .grain {
+    position: relative;
+    isolation: isolate;
+  }
+  .grain::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.05;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  .surface {
+    @apply bg-ink-850 rounded-2xl;
+    box-shadow: var(--shadow-raised);
+    background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.025), transparent 40%);
+  }
+
+  .surface-float {
+    @apply bg-ink-800 rounded-2xl;
+    box-shadow: var(--shadow-float);
+    background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.035), transparent 50%);
+  }
+
+  .hairline {
+    border-color: hsl(150 20% 90% / 0.07);
+  }
+
+  .eyebrow {
+    @apply text-[0.6875rem] font-semibold uppercase text-ink-400;
+    letter-spacing: 0.09em;
+  }
+
+  .field {
+    @apply w-full rounded-xl bg-ink-950/70 px-3.5 py-2.5 text-[0.9375rem] text-ink-50 placeholder:text-ink-500
+      transition-[background-color,box-shadow] duration-150 outline-none;
+    box-shadow: 0 0 0 1px hsl(150 20% 90% / 0.08) inset;
+  }
+  .field:hover {
+    box-shadow: 0 0 0 1px hsl(150 20% 90% / 0.14) inset;
+  }
+  .field:focus {
+    @apply bg-ink-950;
+    box-shadow: 0 0 0 1px var(--color-avocado-500) inset, 0 0 0 4px hsl(94 46% 52% / 0.14);
+  }
+}
+
+/* The Guacamole display element manages its own sizing; keep it crisp. */
+.guac-display canvas {
+  image-rendering: auto;
+}
+.guac-display.pixelated canvas {
+  image-rendering: pixelated;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
