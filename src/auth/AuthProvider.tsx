@@ -41,7 +41,9 @@ function writeToken(token: string | null) {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [auth, setAuth] = useState<AuthResult | null>(null)
-  const [status, setStatus] = useState<AuthStatus>(() => (readToken() ? 'checking' : 'anonymous'))
+  const [status, setStatus] = useState<AuthStatus>(() =>
+    readToken() || new URLSearchParams(window.location.search).has('key') ? 'checking' : 'anonymous',
+  )
   const [signOutReason, setSignOutReason] = useState<'expired' | null>(null)
   const tokenRef = useRef<string | null>(readToken())
 

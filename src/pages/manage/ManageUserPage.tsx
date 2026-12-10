@@ -1,0 +1,370 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  createUser,
+  deleteUser,
+  getConnectionTree,
+  getEntityPermissions,
+  getParentUserGroups,
+  getUser,
+  getUserAttributes,
+  getUserGroups,
+  patchEntityPermissions,
+  patchParentUserGroups,
+  updateUser,
+} from '../../api/endpoints'
+import { GuacamoleApiError } from '../../api/http'
+import { AppShell } from '../../components/AppShell'
+import { AlertTriangleIcon, ArrowLeftIcon, CopyIcon, TrashIcon } from '../../components/Icons'
+import { PermissionsEditor, type PermissionSelection } from '../../components/PermissionsEditor'
+import { SchemaForm } from '../../components/SchemaForm'
+import { diffPermissions, diffStringSet, permissionsToSelection } from '../../lib/adminHelpers'
+
+const EMPTY_PERMS: PermissionSelection = {
+  system: new Set(),
+  connections: new Set(),
+  connectionGroups: new Set(),
+  sharingProfiles: new Set(),
+}
+
+export function ManageUserPage() {
+  const { dataSource = '', id } = useParams()
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
+  const isNew = !id || id === 'new'
+  const cloneUser = isNew ? searchParams.get('clone') : null
+  const sourceUser = isNew ? cloneUser : id
+
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [disabled, setDisabled] = useState(false)
+  const [attributes, setAttributes] = useState<Record<string, string | null>>({})
+  const [initialPerms, setInitialPerms] = useState<PermissionSelection>(EMPTY_PERMS)
+  const [perms, setPerms] = useState<PermissionSelection>(EMPTY_PERMS)
+  const [initialGroups, setInitialGroups] = useState<Set<string>>(new Set())
+  const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set())
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const attrsQuery = useQuery({
+    queryKey: ['schema-user-attrs', dataSource],
+    queryFn: () => getUserAttributes(dataSource),
+    staleTime: 60_000,
+  })
+
+  const treeQuery = useQuery({
+    queryKey: ['admin-connection-tree', dataSource],
+    queryFn: ({ signal }) => getConnectionTree(dataSource, signal),
+  })
+
+  const allGroupsQuery = useQuery({
+    queryKey: ['admin-user-groups', dataSource],
+    queryFn: () => getUserGroups(dataSource),
+  })
+
+  const detailQuery = useQuery({
+    queryKey: ['user-detail', dataSource, sourceUser],
+    queryFn: async () => {
+      if (!sourceUser) return null
+      const [user, entityPerms, parentGroups] = await Promise.all([
+        getUser(dataSource, sourceUser),
+        getEntityPermissions(dataSource, 'users', sourceUser).catch(() => undefined),
+        getParentUserGroups(dataSource, 'users', sourceUser).catch(() => [] as string[]),
+      ])
+      return { user, entityPerms, parentGroups }
+    },
+    enabled: Boolean(sourceUser),
+  })
+
+  const loadKey = `${dataSource}:${sourceUser ?? 'new'}`
+  if (detailQuery.data && hydratedKey !== loadKey) {
+    setHydratedKey(loadKey)
+    setUsername(cloneUser ? '' : detailQuery.data.user.username)
+    setDisabled(Boolean(detailQuery.data.user.disabled))
+    setAttributes(detailQuery.data.user.attributes ?? {})
+    const sel = permissionsToSelection(detailQuery.data.entityPerms)
+    setInitialPerms(cloneUser ? EMPTY_PERMS : sel)
+    setPerms(sel)
+    const grpSet = new Set(detailQuery.data.parentGroups)
+    setInitialGroups(cloneUser ? new Set() : grpSet)
+    setSelectedGroups(grpSet)
+  }
+
+  useEffect(() => {
+    document.title = `${isNew ? 'New user' : username || 'Edit user'} · Guacamole`
+  }, [isNew, username])
+
+  const backHref = `/settings/${encodeURIComponent(dataSource)}/users`
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    const trimmed = username.trim()
+    if (!trimmed) {
+      setError('Username is required.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      const payload = {
+        username: trimmed,
+        ...(password ? { password } : {}),
+        disabled,
+        attributes,
+      }
+      if (isNew) {
+        await createUser(dataSource, payload)
+      } else {
+        await updateUser(dataSource, payload)
+      }
+
+      const permDelta = diffPermissions(isNew ? EMPTY_PERMS : initialPerms, perms)
+      const groupDelta = diffStringSet(isNew ? new Set() : initialGroups, selectedGroups)
+      await Promise.all([
+        patchEntityPermissions(dataSource, 'users', trimmed, permDelta.add, permDelta.remove),
+        patchParentUserGroups(dataSource, 'users', trimmed, groupDelta.add, groupDelta.remove),
+      ])
+
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      await queryClient.invalidateQueries({ queryKey: ['user-detail'] })
+      navigate(backHref)
+    } catch (err) {
+      setError(err instanceof GuacamoleApiError ? err.message : 'Unable to save user.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (isNew || !id) return
+    setDeleting(true)
+    setError(null)
+    try {
+      await deleteUser(dataSource, id)
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      navigate(backHref)
+    } catch (err) {
+      setError(err instanceof GuacamoleApiError ? err.message : 'Unable to delete user.')
+      setDeleting(false)
+    }
+  }
+
+  const allGroups = Object.values(allGroupsQuery.data ?? {}).sort((a, b) =>
+    a.identifier.localeCompare(b.identifier),
+  )
+
+  const ds = encodeURIComponent(dataSource)
+
+  return (
+    <AppShell>
+      <div className="space-y-6 animate-[fade-in_200ms_ease-out]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Link
+              to={backHref}
+              className="rounded-xl bg-ink-850 p-2 text-ink-300 ring-1 ring-white/8 hover:bg-ink-800 hover:text-ink-50"
+            >
+              <ArrowLeftIcon className="w-4 h-4" />
+            </Link>
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-ink-50">
+                {isNew ? (cloneUser ? `Clone ${cloneUser}` : 'New user') : `Edit ${username || id}`}
+              </h1>
+              <p className="text-xs text-ink-400 font-mono">{dataSource}</p>
+            </div>
+          </div>
+
+          {!isNew && id && (
+            <div className="flex items-center gap-2">
+              <Link
+                to={`/manage/${ds}/users/new?clone=${encodeURIComponent(id)}`}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800"
+              >
+                <CopyIcon className="w-3.5 h-3.5" />
+                Clone
+              </Link>
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-danger-900/70 px-3 py-2 text-xs font-medium text-danger-400 ring-1 ring-danger-500/30 hover:bg-danger-900"
+                >
+                  <TrashIcon className="w-3.5 h-3.5" />
+                  Delete
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-danger-900/90 px-2.5 py-1.5 ring-1 ring-danger-500/40">
+                  <span className="text-xs text-danger-400">Delete permanently?</span>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => void handleDelete()}
+                    className="rounded-lg bg-danger-500 px-2.5 py-1 text-xs font-semibold text-ink-950"
+                  >
+                    {deleting ? 'Deleting…' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-lg px-2 py-1 text-xs text-ink-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Account & Credentials */}
+          <section className="surface p-5 ring-1 ring-white/7 space-y-4">
+            <h2 className="eyebrow">Account</h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label htmlFor="user-name" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  Username
+                </label>
+                <input
+                  id="user-name"
+                  type="text"
+                  required
+                  disabled={!isNew}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="field py-2 text-sm font-mono disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="user-password" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  {isNew ? 'Password' : 'New password (leave blank to keep)'}
+                </label>
+                <input
+                  id="user-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="field py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="user-password-confirm" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  Confirm password
+                </label>
+                <input
+                  id="user-password-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="field py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2.5 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={disabled}
+                onChange={(e) => setDisabled(e.target.checked)}
+                className="h-4 w-4 rounded accent-avocado-500"
+              />
+              <span className="text-xs font-medium text-ink-200">Login disabled</span>
+            </label>
+          </section>
+
+          {/* Profile & Restrictions attributes */}
+          {attrsQuery.data && attrsQuery.data.length > 0 && (
+            <section className="surface p-5 ring-1 ring-white/7 space-y-4">
+              <h2 className="eyebrow">Profile &amp; Restrictions</h2>
+              <SchemaForm
+                forms={attrsQuery.data}
+                namespace="USER_ATTRIBUTES"
+                values={attributes}
+                onChange={(k, v) => setAttributes((prev) => ({ ...prev, [k]: v }))}
+              />
+            </section>
+          )}
+
+          {/* User Group memberships */}
+          {allGroups.length > 0 && (
+            <section className="surface p-5 ring-1 ring-white/7 space-y-3">
+              <h2 className="eyebrow">Group memberships</h2>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {allGroups.map((g) => {
+                  const checked = selectedGroups.has(g.identifier)
+                  return (
+                    <label
+                      key={g.identifier}
+                      className="flex items-center gap-2.5 rounded-xl bg-ink-950/60 px-3 py-2 ring-1 ring-white/7 cursor-pointer hover:ring-white/14"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedGroups((prev) => {
+                            const next = new Set(prev)
+                            if (next.has(g.identifier)) next.delete(g.identifier)
+                            else next.add(g.identifier)
+                            return next
+                          })
+                        }}
+                        className="h-4 w-4 rounded accent-avocado-500"
+                      />
+                      <span className="truncate font-mono text-xs text-ink-100">{g.identifier}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* System & Connection Permissions */}
+          <section className="surface p-5 ring-1 ring-white/7">
+            <PermissionsEditor
+              selection={perms}
+              onChange={setPerms}
+              connectionTree={treeQuery.data}
+            />
+          </section>
+
+          {error && (
+            <div className="flex items-center gap-2 rounded-xl bg-danger-900/70 px-4 py-3 text-sm text-danger-400 ring-1 ring-danger-500/30">
+              <AlertTriangleIcon className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2">
+            <Link
+              to={backHref}
+              className="rounded-xl px-4 py-2 text-xs font-medium text-ink-300 hover:bg-ink-800"
+            >
+              Cancel
+            </Link>
+            <button
+              id="save-user-btn"
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-avocado-500 px-5 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
+            >
+              {saving ? 'Saving…' : isNew ? 'Create user' : 'Save changes'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </AppShell>
+  )
+}

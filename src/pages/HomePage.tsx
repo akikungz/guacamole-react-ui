@@ -18,6 +18,7 @@ import {
 import { ProtocolBadge, ProtocolIcon } from '../components/ProtocolBadge'
 import { clientPath, ClientTypes } from '../lib/clientIdentifier'
 import { formatRelative, protocolLabel } from '../lib/format'
+import { usePreferences } from '../lib/preferences'
 import { removeRecent, useRecentConnections } from '../lib/recentConnections'
 
 interface FilteredGroup {
@@ -70,6 +71,7 @@ function countEntries(node: FilteredGroup): number {
 
 export function HomePage() {
   const session = useSession()
+  const prefs = usePreferences()
   const recents = useRecentConnections(session.username)
   const [search, setSearch] = useState('')
   const [protocolFilter, setProtocolFilter] = useState<string | null>(null)
@@ -157,7 +159,7 @@ export function HomePage() {
         </div>
 
         {/* Recent connections */}
-        {recents.length > 0 && !search && !protocolFilter && (
+        {prefs.showRecentConnections && recents.length > 0 && !search && !protocolFilter && (
           <section aria-labelledby="recent-heading">
             <div className="mb-3 flex items-center justify-between">
               <h2 id="recent-heading" className="eyebrow">
@@ -166,7 +168,7 @@ export function HomePage() {
               <span className="text-xs text-ink-500">{recents.length} saved locally</span>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {recents.slice(0, 4).map((item) => (
+              {recents.slice(0, prefs.numberOfRecentConnections).map((item) => (
                 <div
                   key={item.key}
                   className="group relative surface overflow-hidden ring-1 ring-white/7 transition-all hover:ring-avocado-500/40"

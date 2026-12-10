@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { getConnection, getConnectionGroup } from '../api/endpoints'
+import { getAllConnectionTrees, getConnection, getConnectionGroup } from '../api/endpoints'
+import type { Connection, ConnectionGroup } from '../api/types'
 import { useAuth, useSession } from '../auth/useAuth'
 import { FileBrowser } from '../components/FileBrowser'
 import {
@@ -10,7 +11,9 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   ClipboardIcon,
+  CopyIcon,
   FolderIcon,
+  GridIcon,
   KeyboardIcon,
   LogOutIcon,
   MaximizeIcon,
@@ -19,17 +22,30 @@ import {
   PlusIcon,
   PowerIcon,
   RefreshIcon,
+  ShareIcon,
   SlidersIcon,
   TrashIcon,
   UploadIcon,
   UsersIcon,
   XIcon,
 } from '../components/Icons'
+import { OnScreenKeyboard } from '../components/OnScreenKeyboard'
 import { ProtocolBadge } from '../components/ProtocolBadge'
-import { KEYSYMS, useGuacamoleClient, type TouchInputMode } from '../guacamole/useGuacamoleClient'
+import { TextInputBar } from '../components/TextInputBar'
 import { formatStatusCode } from '../guacamole/statusMessages'
-import { ClientTypes, decodeClientId } from '../lib/clientIdentifier'
+import { KEYSYMS, useGuacamoleClient, type TouchInputMode } from '../guacamole/useGuacamoleClient'
+import {
+  ClientTypes,
+  decodeClientId,
+  encodeClientId,
+  type ClientIdentifier,
+} from '../lib/clientIdentifier'
 import { formatBytes } from '../lib/format'
+import {
+  getPreferences,
+  type InputMethod,
+  type OskLayoutId,
+} from '../lib/preferences'
 import { recordRecent } from '../lib/recentConnections'
 
 type DrawerTab = 'session' | 'clipboard' | 'input' | 'files'
@@ -45,15 +61,57 @@ const SHORTCUTS: Array<{ label: string; keys: number[] }> = [
   { label: 'Super / Win', keys: [KEYSYMS.SUPER_L] },
 ]
 
+function flattenConnections(group: ConnectionGroup, dataSource: string): Array<{ conn: Connection; dataSource: string }> {
+  const out: Array<{ conn: Connection; dataSource: string }> = []
+  for (const c of group.childConnections ?? []) out.push({ conn: c, dataSource })
+  for (const g of group.childConnectionGroups ?? []) out.push(...flattenConnections(g, dataSource))
+  return out
+}
+
 export function ClientPage() {
   const { id: rawId = '' } = useParams()
   const navigate = useNavigate()
   const { logout } = useAuth()
   const session = useSession()
 
-  const identifier = useMemo(() => decodeClientId(rawId), [rawId])
+  // Support multi-connection tiling via "."-separated encoded IDs (matching official Guacamole).
+  const rawSegments = useMemo(() => rawId.split('.').filter(Boolean), [rawId])
+  const identifiers = useMemo(
+    () =>
+      rawSegments
+        .map((seg) => ({ raw: seg, id: decodeClientId(seg) }))
+        .filter((x): x is { raw: string; id: ClientIdentifier } => x.id !== null),
+    [rawSegments],
+  )
 
-  if (!identifier) {
+  const [focusedRaw, setFocusedRaw] = useState<string>(() => rawSegments[0] ?? '')
+  const activeRaw = identifiers.some((x) => x.raw === focusedRaw)
+    ? focusedRaw
+    : (identifiers[0]?.raw ?? '')
+
+  const addTile = useCallback(
+    (target: ClientIdentifier) => {
+      const encoded = encodeClientId(target)
+      if (rawSegments.includes(encoded)) {
+        setFocusedRaw(encoded)
+        return
+      }
+      setFocusedRaw(encoded)
+      navigate(`/client/${[...rawSegments, encoded].join('.')}`)
+    },
+    [rawSegments, navigate],
+  )
+
+  const closeTile = useCallback(
+    (encoded: string) => {
+      const remaining = rawSegments.filter((s) => s !== encoded)
+      if (remaining.length === 0) navigate('/')
+      else navigate(`/client/${remaining.join('.')}`, { replace: true })
+    },
+    [rawSegments, navigate],
+  )
+
+  if (identifiers.length === 0) {
     return (
       <div className="min-h-full flex items-center justify-center bg-ink-950 p-6">
         <div className="surface-float max-w-md w-full p-7 text-center ring-1 ring-white/10">
@@ -74,41 +132,92 @@ export function ClientPage() {
     )
   }
 
+  const tiled = identifiers.length > 1
+  const gridCols = identifiers.length === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
+
   return (
-    <ClientWorkspace
-      identifier={identifier}
-      token={session.authToken}
-      username={session.username}
-      onBackHome={() => navigate('/')}
-      onLogout={() => void logout()}
-    />
+    <div className={clsx('h-full w-full bg-ink-950 grid gap-px', gridCols)}>
+      {identifiers.map(({ raw, id }) => (
+        <ClientTile
+          key={raw}
+          rawId={raw}
+          identifier={id}
+          token={session.authToken}
+          username={session.username}
+          availableDataSources={session.availableDataSources}
+          tiled={tiled}
+          isFocused={raw === activeRaw}
+          onFocus={() => setFocusedRaw(raw)}
+          onAddTile={addTile}
+          onCloseTile={() => closeTile(raw)}
+          onBackHome={() => navigate('/')}
+          onLogout={() => void logout()}
+        />
+      ))}
+    </div>
   )
 }
 
-function ClientWorkspace({
+function ClientTile({
+  rawId,
   identifier,
   token,
   username,
+  availableDataSources,
+  tiled,
+  isFocused,
+  onFocus,
+  onAddTile,
+  onCloseTile,
   onBackHome,
   onLogout,
 }: {
-  identifier: NonNullable<ReturnType<typeof decodeClientId>>
+  rawId: string
+  identifier: ClientIdentifier
   token: string
   username: string
+  availableDataSources: string[]
+  tiled: boolean
+  isFocused: boolean
+  onFocus: () => void
+  onAddTile: (target: ClientIdentifier) => void
+  onCloseTile: () => void
   onBackHome: () => void
   onLogout: () => void
 }) {
+  const initialPrefs = useMemo(() => getPreferences(), [])
   const viewportRef = useRef<HTMLDivElement>(null)
   const displayHostRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<DrawerTab>('session')
-  const [touchMode, setTouchMode] = useState<TouchInputMode>('touchpad')
+  const [touchMode, setTouchMode] = useState<TouchInputMode>(initialPrefs.touchMode)
+  const [inputMethod, setInputMethod] = useState<InputMethod>(initialPrefs.inputMethod)
+  const [oskLayout, setOskLayout] = useState<OskLayoutId>(initialPrefs.oskLayout)
   const [remoteTitle, setRemoteTitle] = useState<string | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [clipboardCopiedFeedback, setClipboardCopiedFeedback] = useState(false)
+
+  // Share link state
+  const [shareLinks, setShareLinks] = useState<Record<string, string>>({})
+  const [sharingBusy, setSharingBusy] = useState<string | null>(null)
+  const [shareCopied, setShareCopied] = useState<string | null>(null)
+  const [shareError, setShareError] = useState<string | null>(null)
+
+  // Tile picker state
+  const [tilePickerOpen, setTilePickerOpen] = useState(false)
+  const allTreesQuery = useQuery({
+    queryKey: ['connection-trees', availableDataSources],
+    queryFn: ({ signal }) => getAllConnectionTrees(availableDataSources, signal),
+    enabled: tilePickerOpen,
+    staleTime: 30_000,
+  })
+  const tileableConnections = useMemo(
+    () => (allTreesQuery.data ?? []).flatMap((t) => flattenConnections(t.root, t.dataSource)),
+    [allTreesQuery.data],
+  )
 
   // Fetch metadata (name & protocol) for the connection or group.
   const metaQuery = useQuery({
@@ -132,8 +241,8 @@ function ClientWorkspace({
   const protocol = metaQuery.data?.protocol
 
   useEffect(() => {
-    document.title = `${displayName} · Guacamole`
-  }, [displayName])
+    if (isFocused) document.title = `${displayName} · Guacamole`
+  }, [displayName, isFocused])
 
   // Record in local recent connections whenever metadata resolves.
   useEffect(() => {
@@ -159,21 +268,23 @@ function ClientWorkspace({
     [username, identifier, metaQuery.data, remoteTitle],
   )
 
-  const toggleMenu = useCallback(() => setDrawerOpen((o) => !o), [])
+  const toggleMenu = useCallback(() => {
+    if (isFocused) setDrawerOpen((o) => !o)
+  }, [isFocused])
 
   const guac = useGuacamoleClient({
     identifier,
     token,
     displayHostRef,
     viewportRef,
-    inputPaused: drawerOpen,
+    inputPaused: drawerOpen || !isFocused,
     touchMode,
     onToggleMenu: toggleMenu,
+    onFocus,
     onThumbnail: handleThumbnail,
     onRemoteTitle: setRemoteTitle,
   })
 
-  // Track fullscreen changes.
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
     document.addEventListener('fullscreenchange', onFs)
@@ -188,7 +299,19 @@ function ClientWorkspace({
     }
   }
 
-  // Drag-and-drop file upload anywhere over the canvas.
+  const handleGenerateShare = async (profileId: string) => {
+    setSharingBusy(profileId)
+    setShareError(null)
+    try {
+      const link = await guac.generateShareLink(profileId)
+      setShareLinks((prev) => ({ ...prev, [profileId]: link }))
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Unable to generate share link.')
+    } finally {
+      setSharingBusy(null)
+    }
+  }
+
   const handleDragOver = (e: DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) {
       e.preventDefault()
@@ -211,10 +334,15 @@ function ClientWorkspace({
 
   const activeUploads = guac.uploads.filter((u) => u.state === 'uploading').length
   const showOverlay = guac.phase !== 'connected'
+  const editableArgEntries = Object.entries(guac.editableArgs)
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden bg-ink-950 select-none"
+      onMouseDown={onFocus}
+      className={clsx(
+        'relative h-full w-full overflow-hidden bg-ink-950 select-none',
+        tiled && (isFocused ? 'ring-1 ring-inset ring-avocado-500/60' : 'ring-1 ring-inset ring-white/10'),
+      )}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -235,7 +363,7 @@ function ClientWorkspace({
       </div>
 
       {/* Unobtrusive top floating control pill */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex justify-center pt-2.5 px-3">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-2.5 px-3">
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink-900/85 px-2.5 py-1 text-xs text-ink-200 shadow-lg ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200 opacity-75 hover:opacity-100 focus-within:opacity-100">
           <span
             className={clsx(
@@ -272,9 +400,12 @@ function ClientWorkspace({
           )}
           <span className="mx-0.5 h-3.5 w-px bg-white/10" />
           <button
-            id="client-menu-toggle"
+            id={isFocused ? 'client-menu-toggle' : `client-menu-toggle-${rawId}`}
             type="button"
-            onClick={toggleMenu}
+            onClick={() => {
+              onFocus()
+              setDrawerOpen((o) => !o)
+            }}
             title="Open session menu (Ctrl+Alt+Shift)"
             className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 px-2.5 py-0.5 font-medium text-ink-100 hover:bg-avocado-500 hover:text-ink-950 transition-colors"
           >
@@ -290,18 +421,51 @@ function ClientWorkspace({
           >
             {isFullscreen ? <MinimizeIcon className="w-3.5 h-3.5" /> : <MaximizeIcon className="w-3.5 h-3.5" />}
           </button>
+          {tiled && (
+            <button
+              type="button"
+              onClick={() => {
+                guac.disconnect()
+                onCloseTile()
+              }}
+              title="Close this tile"
+              aria-label={`Close ${displayName}`}
+              className="rounded-full p-1 text-ink-400 hover:bg-danger-900 hover:text-danger-400 transition-colors"
+            >
+              <XIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Drag-and-drop overlay */}
       {draggingFiles && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm">
           <div className="surface-float flex flex-col items-center gap-3 px-10 py-8 ring-2 ring-avocado-500/60">
             <UploadIcon className="w-10 h-10 text-avocado-400" />
             <div className="text-base font-semibold text-ink-50">Drop files to upload</div>
-            <p className="text-xs text-ink-400">Files will be streamed directly to the remote session.</p>
+            <p className="text-xs text-ink-400">Files will be streamed directly to {displayName}.</p>
           </div>
         </div>
+      )}
+
+      {/* Docked On-Screen Keyboard or Mobile/IME Text Input bar (focused tile only) */}
+      {isFocused && guac.phase === 'connected' && !drawerOpen && inputMethod === 'osk' && (
+        <OnScreenKeyboard
+          layoutId={oskLayout}
+          onChangeLayout={setOskLayout}
+          onKeyDown={(k) => guac.sendKeyEvent(1, k)}
+          onKeyUp={(k) => guac.sendKeyEvent(0, k)}
+          onClose={() => setInputMethod('none')}
+        />
+      )}
+      {isFocused && guac.phase === 'connected' && !drawerOpen && inputMethod === 'text' && (
+        <TextInputBar
+          onSendText={guac.sendText}
+          onKeyDown={(k) => guac.sendKeyEvent(1, k)}
+          onKeyUp={(k) => guac.sendKeyEvent(0, k)}
+          onClose={() => setInputMethod('none')}
+        />
       )}
 
       {/* Control Drawer (Ctrl+Alt+Shift) */}
@@ -430,6 +594,135 @@ function ClientWorkspace({
                     </div>
                   </section>
 
+                  {/* Session Sharing */}
+                  {guac.sharingProfiles.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h3 className="eyebrow">Share session</h3>
+                      <div className="space-y-2">
+                        {guac.sharingProfiles.map((sp) => {
+                          const link = shareLinks[sp.identifier]
+                          return (
+                            <div
+                              key={sp.identifier}
+                              className="rounded-xl bg-ink-950/70 p-3 ring-1 ring-white/7 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-100">
+                                  <ShareIcon className="w-3.5 h-3.5 text-avocado-400" />
+                                  {sp.name}
+                                </span>
+                                {!link && (
+                                  <button
+                                    type="button"
+                                    disabled={sharingBusy === sp.identifier}
+                                    onClick={() => void handleGenerateShare(sp.identifier)}
+                                    className="rounded-lg bg-avocado-500/15 px-2.5 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-avocado-500/25 disabled:opacity-40"
+                                  >
+                                    {sharingBusy === sp.identifier ? 'Creating…' : 'Get link'}
+                                  </button>
+                                )}
+                              </div>
+                              {link && (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    readOnly
+                                    value={link}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    className="field py-1 px-2 text-[0.6875rem] font-mono"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(link).catch(() => {})
+                                      setShareCopied(sp.identifier)
+                                      window.setTimeout(() => setShareCopied(null), 1500)
+                                    }}
+                                    className="shrink-0 rounded-lg bg-ink-800 p-1.5 text-ink-200 hover:bg-ink-700"
+                                    title="Copy share link"
+                                  >
+                                    {shareCopied === sp.identifier ? (
+                                      <CheckIcon className="w-3.5 h-3.5 text-avocado-400" />
+                                    ) : (
+                                      <CopyIcon className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                        {shareError && <p className="text-xs text-danger-400">{shareError}</p>}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Multi-connection tiling */}
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="eyebrow">Multi-session tiling</h3>
+                      <button
+                        type="button"
+                        onClick={() => setTilePickerOpen((o) => !o)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-avocado-300 hover:text-avocado-200"
+                      >
+                        <GridIcon className="w-3.5 h-3.5" />
+                        {tilePickerOpen ? 'Hide list' : 'Tile another…'}
+                      </button>
+                    </div>
+                    {tilePickerOpen && (
+                      <div className="rounded-xl bg-ink-950/70 ring-1 ring-white/7 max-h-44 overflow-y-auto divide-y hairline">
+                        {allTreesQuery.isLoading ? (
+                          <div className="p-3 text-xs text-ink-400">Loading connections…</div>
+                        ) : tileableConnections.length === 0 ? (
+                          <div className="p-3 text-xs text-ink-500">No connections available.</div>
+                        ) : (
+                          tileableConnections.map(({ conn, dataSource: ds }) => (
+                            <button
+                              key={`${ds}:${conn.identifier}`}
+                              type="button"
+                              onClick={() => {
+                                setTilePickerOpen(false)
+                                setDrawerOpen(false)
+                                onAddTile({
+                                  id: conn.identifier,
+                                  type: ClientTypes.CONNECTION,
+                                  dataSource: ds,
+                                })
+                              }}
+                              className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-ink-200 hover:bg-ink-800/60 hover:text-avocado-300"
+                            >
+                              <span className="truncate">{conn.name}</span>
+                              <ProtocolBadge protocol={conn.protocol} />
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Live editable connection parameters (onargv) */}
+                  {editableArgEntries.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h3 className="eyebrow">Live parameters</h3>
+                      <div className="rounded-xl bg-ink-950/70 p-3 ring-1 ring-white/7 space-y-2.5">
+                        {editableArgEntries.map(([name, val]) => (
+                          <div key={name}>
+                            <label className="block text-[0.6875rem] font-medium text-ink-400 mb-1 capitalize">
+                              {name.replace(/[-_]+/g, ' ')}
+                            </label>
+                            <input
+                              type="text"
+                              value={val}
+                              onChange={(e) => guac.setEditableArg(name, e.target.value)}
+                              className="field py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
                   <section className="space-y-2">
                     <h3 className="eyebrow">Session actions</h3>
                     <div className="grid grid-cols-2 gap-2">
@@ -537,6 +830,36 @@ function ClientWorkspace({
 
               {activeTab === 'input' && (
                 <>
+                  <section className="space-y-2.5">
+                    <h3 className="eyebrow">Input method</h3>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'none', label: 'Hardware' },
+                          { id: 'osk', label: 'On-screen' },
+                          { id: 'text', label: 'Text / IME' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setInputMethod(m.id)
+                            if (m.id !== 'none') setDrawerOpen(false)
+                          }}
+                          className={clsx(
+                            'rounded-xl px-2.5 py-2 text-xs font-medium ring-1 transition-colors',
+                            inputMethod === m.id
+                              ? 'bg-avocado-900/60 ring-avocado-500/50 text-avocado-300'
+                              : 'bg-ink-850 ring-white/7 text-ink-300 hover:bg-ink-800',
+                          )}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
                   <section className="space-y-2.5">
                     <h3 className="eyebrow">Key shortcuts</h3>
                     <p className="text-xs text-ink-400">
@@ -734,7 +1057,7 @@ function ClientWorkspace({
         </div>
       )}
 
-      {/* Interactive required parameters prompt (e.g. SSH/RDP credentials requested by guacd) */}
+      {/* Interactive required parameters prompt */}
       {guac.requiredParams && guac.requiredParams.length > 0 && (
         <RequiredParamsModal
           params={guac.requiredParams}
@@ -745,7 +1068,7 @@ function ClientWorkspace({
 
       {/* Connection status / error overlay */}
       {showOverlay && (
-        <div className="fixed inset-0 z-25 flex items-center justify-center bg-ink-950/85 p-4 backdrop-blur-sm animate-[fade-in_160ms_ease-out]">
+        <div className="absolute inset-0 z-25 flex items-center justify-center bg-ink-950/85 p-4 backdrop-blur-sm animate-[fade-in_160ms_ease-out]">
           <div className="surface-float w-full max-w-md p-7 ring-1 ring-white/10 text-center animate-[rise-in_200ms_ease-out]">
             {guac.phase === 'connecting' || guac.phase === 'waiting' ? (
               <>
@@ -756,7 +1079,7 @@ function ClientWorkspace({
                 <p className="mt-1.5 text-sm text-ink-400">{displayName}</p>
                 <button
                   type="button"
-                  onClick={onBackHome}
+                  onClick={tiled ? onCloseTile : onBackHome}
                   className="mt-6 rounded-xl bg-ink-800 px-4 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/10 hover:bg-ink-700"
                 >
                   Cancel
@@ -805,11 +1128,11 @@ function ClientWorkspace({
                   </button>
                   <button
                     type="button"
-                    onClick={onBackHome}
+                    onClick={tiled ? onCloseTile : onBackHome}
                     className="inline-flex items-center gap-2 rounded-xl bg-ink-800 px-4 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/10 hover:bg-ink-700 transition-colors"
                   >
                     <ArrowLeftIcon className="w-3.5 h-3.5" />
-                    Connections
+                    {tiled ? 'Close tile' : 'Connections'}
                   </button>
                   <button
                     type="button"

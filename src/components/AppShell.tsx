@@ -6,7 +6,16 @@ import { GuacamoleApiError } from '../api/http'
 import { useAuth, useSession } from '../auth/useAuth'
 import { initials } from '../lib/format'
 import { BrandMark } from './Brand'
-import { ActivityIcon, CheckIcon, ChevronDownIcon, KeyIcon, LogOutIcon, MonitorIcon, XIcon } from './Icons'
+import {
+  ActivityIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  KeyIcon,
+  LogOutIcon,
+  MonitorIcon,
+  SettingsIcon,
+  XIcon,
+} from './Icons'
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth()
@@ -63,7 +72,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               </NavLink>
               <NavLink to="/sessions" className={navLinkClass}>
                 <ActivityIcon className="w-4 h-4" />
-                <span>Active sessions</span>
+                <span className="hidden sm:inline">Active sessions</span>
+                <span className="sm:hidden">Sessions</span>
+              </NavLink>
+              <NavLink to="/settings/preferences" className={navLinkClass}>
+                <SettingsIcon className="w-4 h-4" />
+                <span>Settings</span>
               </NavLink>
             </nav>
           </div>
@@ -93,6 +107,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="text-sm font-medium text-ink-50 truncate">{session.username}</div>
                   <div className="text-xs text-ink-400 font-mono truncate">{session.dataSource}</div>
                 </div>
+                <Link
+                  to="/settings/preferences"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-200 hover:bg-ink-700/70 hover:text-ink-50 transition-colors"
+                >
+                  <SettingsIcon className="w-4 h-4 text-ink-400" />
+                  Settings
+                </Link>
                 <button
                   type="button"
                   role="menuitem"

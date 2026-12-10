@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Guacamole from 'guacamole-common-js'
+import {
+  buildShareLink,
+  getTunnelSharingCredentials,
+  getTunnelSharingProfiles,
+} from '../api/endpoints'
+import type { SharingProfile } from '../api/types'
 import { httpTunnelUrl, RECONNECT_COUNTDOWN_SECONDS, websocketTunnelUrl } from '../config'
 import type { ClientIdentifier } from '../lib/clientIdentifier'
 import { buildConnectString } from './capabilities'
@@ -40,11 +46,13 @@ export interface UseGuacamoleClientOptions {
   displayHostRef: React.RefObject<HTMLDivElement | null>
   /** Outer viewport container used for sizing and fit-to-screen calculations. */
   viewportRef: React.RefObject<HTMLDivElement | null>
-  /** When true (e.g. drawer or modal open), remote keyboard capture is paused. */
+  /** When true (e.g. drawer or modal open, or unfocused tile), remote keyboard capture is paused. */
   inputPaused: boolean
   touchMode: TouchInputMode
   /** Callback fired on Ctrl+Alt+Shift to toggle the control drawer. */
   onToggleMenu: () => void
+  /** Callback fired when the user clicks/focuses this display tile. */
+  onFocus?: () => void
   /** Callback fired periodically with a JPEG data-URL thumbnail of the display. */
   onThumbnail?: (dataUrl: string) => void
   /** Callback fired when remote server sends a window/session title. */
@@ -104,6 +112,7 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     inputPaused,
     touchMode,
     onToggleMenu,
+    onFocus,
     onThumbnail,
     onRemoteTitle,
   } = options
@@ -118,6 +127,8 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
   const [uploads, setUploads] = useState<FileUploadEntry[]>([])
   const [filesystems, setFilesystems] = useState<RemoteFilesystem[]>([])
   const [requiredParams, setRequiredParams] = useState<string[] | null>(null)
+  const [editableArgs, setEditableArgs] = useState<Record<string, string>>({})
+  const [sharingProfiles, setSharingProfiles] = useState<SharingProfile[]>([])
   const [joinedUsers, setJoinedUsers] = useState<string[]>([])
   const [displaySize, setDisplaySize] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
   const [autoFit, setAutoFit] = useState(true)
@@ -133,6 +144,7 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
   const scaleRef = useRef(scale)
   const multiTouchRef = useRef(0)
   const onToggleMenuRef = useRef(onToggleMenu)
+  const onFocusRef = useRef(onFocus)
   const onThumbnailRef = useRef(onThumbnail)
   const onRemoteTitleRef = useRef(onRemoteTitle)
   const lastThumbRef = useRef(0)
@@ -157,9 +169,10 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
 
   useEffect(() => {
     onToggleMenuRef.current = onToggleMenu
+    onFocusRef.current = onFocus
     onThumbnailRef.current = onThumbnail
     onRemoteTitleRef.current = onRemoteTitle
-  }, [onToggleMenu, onThumbnail, onRemoteTitle])
+  }, [onToggleMenu, onFocus, onThumbnail, onRemoteTitle])
 
   // Apply display scaling whenever scale, autoFit, displaySize, or viewport size changes.
   const applyScale = useCallback(() => {
@@ -233,6 +246,8 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     setReconnectIn(null)
     setFilesystems([])
     setRequiredParams(null)
+    setEditableArgs({})
+    setSharingProfiles([])
     setJoinedUsers([])
     setDisplaySize({ width: 0, height: 0 })
     setTunnelUuid(null)
@@ -257,7 +272,15 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
 
     // --- Tunnel events ---
     tunnel.onuuid = (uuid) => {
-      if (!disposed) setTunnelUuid(uuid)
+      if (disposed) return
+      setTunnelUuid(uuid)
+      getTunnelSharingProfiles(uuid)
+        .then((map) => {
+          if (!disposed) setSharingProfiles(Object.values(map ?? {}))
+        })
+        .catch(() => {
+          /* sharing not enabled or no sharing profiles for this connection */
+        })
     }
 
     tunnel.onstatechange = (state) => {
@@ -426,6 +449,20 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
       setFilesystems((prev) => [...prev, { id: fsId, name: name || 'Filesystem', object }])
     }
 
+    client.onargv = (stream, mimetype, name) => {
+      if (disposed || mimetype !== 'text/plain') return
+      const reader = new Guacamole.StringReader(stream)
+      let val = ''
+      reader.ontext = (chunk) => {
+        val += chunk
+      }
+      reader.onend = () => {
+        if (!disposed) {
+          setEditableArgs((prev) => ({ ...prev, [name]: val }))
+        }
+      }
+    }
+
     // --- Display events ---
     display.onresize = (width, height) => {
       if (disposed) return
@@ -446,6 +483,7 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     const handleMouse = (e: Guacamole.Event) => {
       const me = e as Guacamole.Mouse.Event
       if (me.type === 'mousedown') {
+        onFocusRef.current?.()
         if (document.activeElement instanceof HTMLElement && isEditableElement(document.activeElement)) {
           document.activeElement.blur()
         }
@@ -602,11 +640,51 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     setPhase('disconnected')
   }, [])
 
+  const sendKeyEvent = useCallback((pressed: 0 | 1, keysym: number) => {
+    clientRef.current?.sendKeyEvent(pressed, keysym)
+  }, [])
+
   const sendKeyCombo = useCallback((keysyms: number[]) => {
     const client = clientRef.current
     if (!client) return
     keysyms.forEach((k) => client.sendKeyEvent(1, k))
     ;[...keysyms].reverse().forEach((k) => client.sendKeyEvent(0, k))
+  }, [])
+
+  const sendText = useCallback((text: string) => {
+    const client = clientRef.current
+    if (!client) return
+    for (const ch of text) {
+      const cp = ch.codePointAt(0)
+      if (cp == null) continue
+      const keysym =
+        ch === '\n' || ch === '\r'
+          ? KEYSYMS.RETURN
+          : ch === '\t'
+            ? KEYSYMS.TAB
+            : cp >= 0x20 && cp <= 0xff
+              ? cp
+              : 0x01000000 | cp
+      client.sendKeyEvent(1, keysym)
+      client.sendKeyEvent(0, keysym)
+    }
+  }, [])
+
+  const setEditableArg = useCallback((name: string, value: string) => {
+    const client = clientRef.current
+    if (!client) return
+    const stream = client.createArgumentValueStream('text/plain', name)
+    const writer = new Guacamole.StringWriter(stream)
+    writer.sendText(value)
+    writer.sendEnd()
+    setEditableArgs((prev) => ({ ...prev, [name]: value }))
+  }, [])
+
+  const generateShareLink = useCallback(async (profileId: string): Promise<string> => {
+    const uuid = tunnelRef.current?.uuid
+    if (!uuid) throw new Error('Tunnel is not connected.')
+    const creds = await getTunnelSharingCredentials(uuid, profileId)
+    return buildShareLink(creds)
   }, [])
 
   const submitRequiredParams = useCallback((values: Record<string, string>) => {
@@ -696,6 +774,8 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     uploads,
     filesystems,
     requiredParams,
+    editableArgs,
+    sharingProfiles,
     joinedUsers,
     displaySize,
     autoFit,
@@ -705,7 +785,11 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     disconnect,
     sendClipboardToRemote,
     syncBrowserClipboardToRemote,
+    sendKeyEvent,
     sendKeyCombo,
+    sendText,
+    setEditableArg,
+    generateShareLink,
     submitRequiredParams,
     uploadFiles,
     clearCompletedUploads,

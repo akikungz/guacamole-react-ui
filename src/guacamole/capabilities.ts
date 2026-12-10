@@ -52,13 +52,15 @@ export interface ConnectStringOptions {
   height: number
 }
 
+import { getPreferences } from '../lib/preferences'
+
 /** Build the handshake query string expected by Guacamole's tunnel servlets. */
 export async function buildConnectString(opts: ConnectStringOptions): Promise<string> {
   const dpr = window.devicePixelRatio || 1
   const optimalDpi = Math.round(dpr * 96)
   const optimalWidth = Math.max(1, Math.floor(opts.width * dpr))
   const optimalHeight = Math.max(1, Math.floor(opts.height * dpr))
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const timezone = getPreferences().timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
   const params = new URLSearchParams()
   params.append('token', opts.token)

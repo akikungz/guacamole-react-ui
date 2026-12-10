@@ -14,7 +14,7 @@ export interface RecentConnection {
   thumbnail?: string
 }
 
-const MAX_RECENT = 8
+const MAX_RECENT = 20
 const listeners = new Set<() => void>()
 const cache = new Map<string, RecentConnection[]>()
 
