@@ -8,6 +8,7 @@ import { AppShell } from '../components/AppShell'
 import {
   ActivityIcon,
   HistoryIcon,
+  LayersIcon,
   MonitorIcon,
   SlidersIcon,
   UserIcon,
@@ -17,10 +18,18 @@ import { canAdminDataSource } from '../lib/adminHelpers'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
 import { HistoryTab } from './settings/HistoryTab'
 import { PreferencesTab } from './settings/PreferencesTab'
+import { TemplatesTab } from './settings/TemplatesTab'
 import { UserGroupsAdminTab } from './settings/UserGroupsAdminTab'
 import { UsersAdminTab } from './settings/UsersAdminTab'
 
-type SettingsTabId = 'preferences' | 'sessions' | 'history' | 'connections' | 'users' | 'userGroups'
+type SettingsTabId =
+  | 'preferences'
+  | 'sessions'
+  | 'history'
+  | 'connections'
+  | 'templates'
+  | 'users'
+  | 'userGroups'
 
 export function SettingsPage() {
   const { tab: rawTab, dataSource: urlDataSource } = useParams()
@@ -61,6 +70,7 @@ export function SettingsPage() {
   const activeTab: SettingsTabId =
     rawTab === 'history' ||
     rawTab === 'connections' ||
+    rawTab === 'templates' ||
     rawTab === 'users' ||
     rawTab === 'userGroups' ||
     rawTab === 'sessions'
@@ -76,6 +86,7 @@ export function SettingsPage() {
     { id: 'sessions', label: 'Active sessions', icon: ActivityIcon, visible: true },
     { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
+    { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
     { id: 'users', label: 'Users', icon: UserIcon, visible: canManageUsers },
     { id: 'userGroups', label: 'Groups', icon: UsersIcon, visible: canManageGroups },
   ]
@@ -87,7 +98,7 @@ export function SettingsPage() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-ink-50">Settings</h1>
             <p className="mt-1 text-sm text-ink-400">
-              Manage personal preferences, session history, connections, users, and permissions.
+              Manage personal preferences, session history, connections, templates, users, and permissions.
             </p>
           </div>
 
@@ -154,6 +165,9 @@ export function SettingsPage() {
           {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
           {activeTab === 'connections' && (
             <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
+          )}
+          {activeTab === 'templates' && (
+            <TemplatesTab dataSource={dataSource} permissions={perms} />
           )}
           {activeTab === 'users' && <UsersAdminTab dataSource={dataSource} permissions={perms} />}
           {activeTab === 'userGroups' && (

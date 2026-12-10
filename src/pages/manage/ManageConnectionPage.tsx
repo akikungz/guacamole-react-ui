@@ -19,12 +19,15 @@ import {
   ArrowLeftIcon,
   CopyIcon,
   FilmIcon,
+  LayersIcon,
   PlusIcon,
   ShareIcon,
   TrashIcon,
 } from '../../components/Icons'
+import { SaveAsTemplateModal } from '../../components/SaveAsTemplateModal'
 import { SchemaForm } from '../../components/SchemaForm'
 import { flattenGroupOptions } from '../../lib/adminHelpers'
+import { getTemplateById } from '../../lib/connectionTemplates'
 import { formatDateTime, formatDuration, protocolLabel } from '../../lib/format'
 
 export function ManageConnectionPage() {
@@ -35,15 +38,26 @@ export function ManageConnectionPage() {
 
   const isNew = !id || id === 'new'
   const cloneId = isNew ? searchParams.get('clone') : null
+  const templateId = isNew ? searchParams.get('template') : null
   const defaultParent = searchParams.get('parent') || 'ROOT'
   const sourceId = isNew ? cloneId : id
 
-  const [name, setName] = useState('')
+  const initialTemplate = useMemo(
+    () => (templateId ? getTemplateById(templateId) : undefined),
+    [templateId],
+  )
+
+  const [name, setName] = useState(() => (initialTemplate ? `${initialTemplate.name} 1` : ''))
   const [parentIdentifier, setParentIdentifier] = useState(defaultParent)
-  const [protocol, setProtocol] = useState('ssh')
-  const [parameters, setParameters] = useState<Record<string, string>>({})
-  const [attributes, setAttributes] = useState<Record<string, string | null>>({})
+  const [protocol, setProtocol] = useState(() => initialTemplate?.protocol ?? 'ssh')
+  const [parameters, setParameters] = useState<Record<string, string>>(
+    () => ({ ...(initialTemplate?.parameters ?? {}) }),
+  )
+  const [attributes, setAttributes] = useState<Record<string, string | null>>(
+    () => ({ ...(initialTemplate?.attributes ?? {}) }),
+  )
   const [hydratedKey, setHydratedKey] = useState<string | null>(null)
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -198,21 +212,37 @@ export function ManageConnectionPage() {
             </Link>
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-ink-50">
-                {isNew ? (cloneId ? 'Clone connection' : 'New connection') : `Edit ${name || 'connection'}`}
+                {isNew
+                  ? cloneId
+                    ? 'Clone connection'
+                    : initialTemplate
+                      ? `New from template: ${initialTemplate.name}`
+                      : 'New connection'
+                  : `Edit ${name || 'connection'}`}
               </h1>
               <p className="text-xs text-ink-400 font-mono">{dataSource}</p>
             </div>
           </div>
 
-          {!isNew && id && (
-            <div className="flex items-center gap-2">
-              <Link
-                to={`/manage/${ds}/connections/new?clone=${encodeURIComponent(id)}`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800"
-              >
-                <CopyIcon className="w-3.5 h-3.5" />
-                Clone
-              </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              id="save-as-template-btn"
+              type="button"
+              onClick={() => setSaveTemplateOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-ink-800"
+            >
+              <LayersIcon className="w-3.5 h-3.5" />
+              Save as template
+            </button>
+            {!isNew && id && (
+              <>
+                <Link
+                  to={`/manage/${ds}/connections/new?clone=${encodeURIComponent(id)}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800"
+                >
+                  <CopyIcon className="w-3.5 h-3.5" />
+                  Clone
+                </Link>
               {!confirmDelete ? (
                 <button
                   type="button"
@@ -242,8 +272,9 @@ export function ManageConnectionPage() {
                   </button>
                 </div>
               )}
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
@@ -447,6 +478,16 @@ export function ManageConnectionPage() {
           </div>
         )}
       </div>
+
+      {saveTemplateOpen && (
+        <SaveAsTemplateModal
+          defaultName={name || `${protocolLabel(protocol)} Connection`}
+          protocol={protocol}
+          parameters={parameters}
+          attributes={attributes}
+          onClose={() => setSaveTemplateOpen(false)}
+        />
+      )}
     </AppShell>
   )
 }

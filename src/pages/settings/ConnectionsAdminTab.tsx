@@ -60,6 +60,15 @@ export function ConnectionsAdminTab({
               New connection
             </Link>
           )}
+          {canCreateConn && (
+            <Link
+              to={`/settings/${encodeURIComponent(dataSource)}/templates`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3.5 py-2 text-xs font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-ink-800"
+            >
+              <LayersIcon className="w-3.5 h-3.5" />
+              From template
+            </Link>
+          )}
           {canCreateGroup && (
             <Link
               to={`/manage/${encodeURIComponent(dataSource)}/connectionGroups/new`}
