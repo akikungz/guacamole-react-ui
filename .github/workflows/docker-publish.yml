@@ -80,6 +80,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      artifact-metadata: write
 
     strategy:
       fail-fast: false
@@ -152,7 +153,9 @@ jobs:
 
       - name: Generate build provenance attestation
         if: github.event_name != 'pull_request'
-        uses: actions/attest-build-provenance@v2
+        # Best-effort: avoid failing an already-pushed image if Sigstore Rekor returns a transient 500
+        continue-on-error: true
+        uses: actions/attest@v4
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
