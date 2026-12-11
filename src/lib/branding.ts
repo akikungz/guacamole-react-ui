@@ -1,8 +1,14 @@
 import { useEffect, useSyncExternalStore } from 'react'
+import {
+  deleteServerBranding,
+  fetchServerBranding,
+  putServerBranding,
+} from '../api/customApi'
 import { GUACAMOLE_BASE } from '../config'
 
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type SurfaceTint = 'tinted' | 'neutral'
+export type BrandingSource = 'api' | 'local'
 
 export interface OrganizationBranding {
   appName: string
@@ -14,6 +20,12 @@ export interface OrganizationBranding {
   accentColor: string
   themeMode: ThemeMode
   surfaceTint: SurfaceTint
+}
+
+export interface BrandingMeta {
+  source: BrandingSource
+  updatedBy: string | null
+  updatedAt: string | null
 }
 
 export interface AccentPreset {
@@ -47,7 +59,12 @@ const STORAGE_KEY = 'GUAC_REACT_BRANDING'
 
 let deploymentDefaults: Partial<OrganizationBranding> = {}
 let cached: OrganizationBranding | null = null
+let meta: BrandingMeta = { source: 'local', updatedBy: null, updatedAt: null }
 const listeners = new Set<() => void>()
+
+function emit() {
+  listeners.forEach((l) => l())
+}
 
 function readLocalOverrides(): Partial<OrganizationBranding> {
   try {
@@ -57,6 +74,27 @@ function readLocalOverrides(): Partial<OrganizationBranding> {
     return parsed && typeof parsed === 'object' ? (parsed as Partial<OrganizationBranding>) : {}
   } catch {
     return {}
+  }
+}
+
+function writeLocalCache(branding: OrganizationBranding) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(branding))
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function pickFields(raw: Partial<OrganizationBranding>): OrganizationBranding {
+  return {
+    appName: raw.appName ?? DEFAULT_BRANDING.appName,
+    tagline: raw.tagline ?? DEFAULT_BRANDING.tagline,
+    loginMessage: raw.loginMessage ?? DEFAULT_BRANDING.loginMessage,
+    footerText: raw.footerText ?? DEFAULT_BRANDING.footerText,
+    logoUrl: raw.logoUrl ?? DEFAULT_BRANDING.logoUrl,
+    accentColor: raw.accentColor ?? DEFAULT_BRANDING.accentColor,
+    themeMode: raw.themeMode ?? DEFAULT_BRANDING.themeMode,
+    surfaceTint: raw.surfaceTint ?? DEFAULT_BRANDING.surfaceTint,
   }
 }
 
@@ -70,19 +108,61 @@ export function getBranding(): OrganizationBranding {
   return cached
 }
 
+export function getBrandingMeta(): BrandingMeta {
+  return meta
+}
+
+/** Update live preview immediately (and local cache). Call saveBrandingToServer() to persist to PostgreSQL. */
 export function updateBranding(patch: Partial<OrganizationBranding>) {
   const next: OrganizationBranding = { ...getBranding(), ...patch }
   cached = next
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    /* storage unavailable */
-  }
+  writeLocalCache(next)
   applyBrandingToDocument(next)
-  listeners.forEach((l) => l())
+  emit()
 }
 
-export function resetBranding() {
+/** Persist the current or supplied branding to PostgreSQL via the Rust customization API. */
+export async function saveBrandingToServer(branding?: OrganizationBranding): Promise<OrganizationBranding> {
+  const payload = branding ? pickFields(branding) : getBranding()
+  try {
+    const saved = await putServerBranding(payload)
+    const normalized = pickFields(saved)
+    cached = normalized
+    meta = {
+      source: 'api',
+      updatedBy: saved.updatedBy ?? null,
+      updatedAt: saved.updatedAt ?? null,
+    }
+    writeLocalCache(normalized)
+    applyBrandingToDocument(normalized)
+    emit()
+    return normalized
+  } catch (err) {
+    // If API is unavailable (standalone mode without Rust API), keep local save.
+    if (meta.source === 'local') {
+      updateBranding(payload)
+      return payload
+    }
+    throw err
+  }
+}
+
+export async function resetBranding(): Promise<OrganizationBranding> {
+  if (meta.source === 'api') {
+    const reset = await deleteServerBranding()
+    const normalized = pickFields(reset)
+    cached = normalized
+    meta = {
+      source: 'api',
+      updatedBy: reset.updatedBy ?? null,
+      updatedAt: reset.updatedAt ?? null,
+    }
+    writeLocalCache(normalized)
+    applyBrandingToDocument(normalized)
+    emit()
+    return normalized
+  }
+
   try {
     localStorage.removeItem(STORAGE_KEY)
   } catch {
@@ -90,14 +170,15 @@ export function resetBranding() {
   }
   cached = { ...DEFAULT_BRANDING, ...deploymentDefaults }
   applyBrandingToDocument(cached)
-  listeners.forEach((l) => l())
+  emit()
+  return cached
 }
 
 export function exportBrandingJson(): string {
   return JSON.stringify(getBranding(), null, 2)
 }
 
-export function importBrandingJson(text: string): OrganizationBranding {
+export function parseBrandingJson(text: string): Partial<OrganizationBranding> {
   const parsed = JSON.parse(text) as unknown
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Branding file must be a JSON object.')
@@ -118,15 +199,42 @@ export function importBrandingJson(text: string): OrganizationBranding {
   if (obj.surfaceTint === 'tinted' || obj.surfaceTint === 'neutral') {
     patch.surfaceTint = obj.surfaceTint
   }
+  return patch
+}
+
+export function importBrandingJson(text: string): OrganizationBranding {
+  const patch = parseBrandingJson(text)
   updateBranding(patch)
   return getBranding()
 }
 
-/** Optional deployment-wide /branding.json loaded once on boot (ignored if 404). */
-let loadedDeployment = false
-export async function loadDeploymentBranding(): Promise<void> {
-  if (loadedDeployment) return
-  loadedDeployment = true
+/**
+ * Load org-wide branding on boot:
+ *  1. Prefer the companion Rust API (`GET /custom-api/branding`, backed by PostgreSQL).
+ *  2. Fall back to optional static `/branding.json` (and localStorage) when running standalone.
+ */
+let loadedRemote = false
+export async function loadRemoteBranding(force = false): Promise<void> {
+  if (loadedRemote && !force) return
+  loadedRemote = true
+
+  try {
+    const server = await fetchServerBranding()
+    const normalized = pickFields(server)
+    cached = normalized
+    meta = {
+      source: 'api',
+      updatedBy: server.updatedBy ?? null,
+      updatedAt: server.updatedAt ?? null,
+    }
+    writeLocalCache(normalized)
+    applyBrandingToDocument(normalized)
+    emit()
+    return
+  } catch {
+    /* Rust API not running — fall back to static /branding.json */
+  }
+
   try {
     const res = await fetch(`${GUACAMOLE_BASE}branding.json`, { cache: 'no-cache' })
     if (!res.ok) return
@@ -138,7 +246,7 @@ export async function loadDeploymentBranding(): Promise<void> {
       cached = null
       const next = getBranding()
       applyBrandingToDocument(next)
-      listeners.forEach((l) => l())
+      emit()
     }
   } catch {
     /* optional file not deployed */
@@ -198,7 +306,6 @@ export function applyBrandingToDocument(branding: OrganizationBranding) {
     root.style.setProperty('--color-avocado-900', `hsl(${h} ${Math.max(20, sat - 10)}% 13%)`)
   }
 
-  // Optional subtle surface hue tinting aligned with the organization's accent color.
   const surfaceHue = branding.surfaceTint === 'tinted' ? h : 150
   const tintScale = branding.surfaceTint === 'tinted' ? 1 : 0.15
   if (resolved === 'dark') {
@@ -229,11 +336,9 @@ export function applyBrandingToDocument(branding: OrganizationBranding) {
     root.style.setProperty('--color-ink-50', `hsl(${surfaceHue} ${Math.round(15 * tintScale)}% 8%)`)
   }
 
-  // Update theme-color meta tag
   const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
   if (metaTheme) metaTheme.content = resolved === 'light' ? '#f4f6f5' : '#0f1412'
 
-  // Update browser favicon if custom logo is provided
   const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (favicon) {
     favicon.href = branding.logoUrl || `${GUACAMOLE_BASE}favicon.svg`
@@ -260,12 +365,16 @@ export function useBranding(): OrganizationBranding {
   return useSyncExternalStore(subscribe, getBranding)
 }
 
-/** Syncs branding CSS variables, favicon, system theme changes, and optional /branding.json. */
+export function useBrandingMeta(): BrandingMeta {
+  return useSyncExternalStore(subscribe, getBrandingMeta)
+}
+
+/** Syncs branding CSS variables, favicon, system theme changes, and Rust API / /branding.json. */
 export function useBrandingBootstrap() {
   const branding = useBranding()
 
   useEffect(() => {
-    void loadDeploymentBranding()
+    void loadRemoteBranding()
   }, [])
 
   useEffect(() => {

@@ -1,9 +1,14 @@
 import { useSyncExternalStore } from 'react'
+import {
+  deleteServerRecent,
+  fetchServerRecents,
+  putServerRecent,
+} from '../api/customApi'
 import type { ClientIdentifier } from './clientIdentifier'
 
 /**
- * Recently used connections, kept per-user in localStorage together with a
- * small thumbnail of the last frame seen.
+ * Recently used connections, synced per-user with PostgreSQL via the Rust
+ * customization API and cached in localStorage for instant rendering.
  */
 export interface RecentConnection {
   key: string
@@ -17,6 +22,7 @@ export interface RecentConnection {
 const MAX_RECENT = 20
 const listeners = new Set<() => void>()
 const cache = new Map<string, RecentConnection[]>()
+let apiSyncEnabled = false
 
 const storageKey = (username: string) => `guac-react.recent.${username}`
 
@@ -38,7 +44,6 @@ function write(username: string, list: RecentConnection[]) {
   try {
     localStorage.setItem(storageKey(username), JSON.stringify(list))
   } catch {
-    // Quota exceeded — retry without thumbnails.
     try {
       const compact = list.map((item) => ({
         key: item.key,
@@ -57,7 +62,20 @@ function write(username: string, list: RecentConnection[]) {
 
 export const recentKey = (id: ClientIdentifier) => `${id.dataSource}/${id.type}/${id.id}`
 
-export function recordRecent(username: string, entry: Omit<RecentConnection, 'key' | 'lastUsed'> & { lastUsed?: number }) {
+export async function syncRecentsFromServer(username: string): Promise<void> {
+  try {
+    const remote = await fetchServerRecents()
+    apiSyncEnabled = true
+    write(username, remote.slice(0, MAX_RECENT))
+  } catch {
+    /* standalone mode — keep local recents */
+  }
+}
+
+export function recordRecent(
+  username: string,
+  entry: Omit<RecentConnection, 'key' | 'lastUsed'> & { lastUsed?: number },
+) {
   const key = recentKey(entry.identifier)
   const list = read(username)
   const existing = list.find((r) => r.key === key)
@@ -69,10 +87,26 @@ export function recordRecent(username: string, entry: Omit<RecentConnection, 'ke
     lastUsed: entry.lastUsed ?? Date.now(),
   }
   write(username, [updated, ...list.filter((r) => r.key !== key)].slice(0, MAX_RECENT))
+
+  if (apiSyncEnabled) {
+    putServerRecent({
+      identifier: entry.identifier,
+      name: entry.name,
+      protocol: entry.protocol,
+      thumbnail: entry.thumbnail,
+    }).catch(() => {
+      /* best-effort background sync */
+    })
+  }
 }
 
 export function removeRecent(username: string, key: string) {
   write(username, read(username).filter((r) => r.key !== key))
+  if (apiSyncEnabled) {
+    deleteServerRecent(key).catch(() => {
+      /* best-effort background sync */
+    })
+  }
 }
 
 function subscribe(listener: () => void) {

@@ -1,0 +1,204 @@
+use std::time::{Duration, Instant};
+
+use axum::{
+    extract::FromRequestParts,
+    http::request::Parts,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    error::ApiError,
+    state::{AppState, CachedAuth},
+};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticatedUser {
+    pub username: String,
+    pub data_source: String,
+    pub is_admin: bool,
+    pub can_manage_templates: bool,
+}
+
+/// Axum extractor for any valid Guacamole user.
+#[derive(Debug, Clone)]
+pub struct AuthUser(pub AuthenticatedUser);
+
+/// Axum extractor requiring Guacamole system ADMINISTER permission.
+#[derive(Debug, Clone)]
+pub struct AdminUser(pub AuthenticatedUser);
+
+/// Axum extractor requiring ADMINISTER or CREATE_CONNECTION permission.
+#[derive(Debug, Clone)]
+pub struct TemplateEditorUser(pub AuthenticatedUser);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuacTokenResponse {
+    username: String,
+    data_source: String,
+    #[serde(default)]
+    available_data_sources: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuacPermissionsResponse {
+    #[serde(default)]
+    system_permissions: Vec<String>,
+}
+
+async fn verify_token(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
+    let now = Instant::now();
+    {
+        let cache = state.auth_cache.read().await;
+        if let Some(entry) = cache.get(token) {
+            if entry.expires_at > now {
+                return Ok(entry.user.clone());
+            }
+        }
+    }
+
+    // Re-validate the Guacamole token against Apache Guacamole's /api/tokens endpoint.
+    let token_url = format!("{}/api/tokens", state.config.guacamole_url);
+    let resp = state
+        .http
+        .post(&token_url)
+        .form(&[("token", token)])
+        .send()
+        .await
+        .map_err(|e| ApiError::UpstreamAuth(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(ApiError::Unauthorized(
+            "Invalid or expired Guacamole authentication token.".into(),
+        ));
+    }
+
+    let auth: GuacTokenResponse = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::UpstreamAuth(format!("Malformed token response: {e}")))?;
+
+    // Check effective system permissions across the user's primary / available data sources.
+    let mut is_admin = false;
+    let mut can_manage_templates = false;
+
+    let mut sources = vec![auth.data_source.clone()];
+    for ds in auth.available_data_sources {
+        if !ds.ends_with("-shared") && !sources.contains(&ds) {
+            sources.push(ds);
+        }
+    }
+
+    for ds in sources {
+        let perm_url = format!(
+            "{}/api/session/data/{}/self/effectivePermissions",
+            state.config.guacamole_url, ds
+        );
+        if let Ok(perm_resp) = state
+            .http
+            .get(&perm_url)
+            .header("Guacamole-Token", token)
+            .send()
+            .await
+        {
+            if perm_resp.status().is_success() {
+                if let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
+                    if perms.system_permissions.iter().any(|p| p == "ADMINISTER") {
+                        is_admin = true;
+                        can_manage_templates = true;
+                        break;
+                    }
+                    if perms
+                        .system_permissions
+                        .iter()
+                        .any(|p| p == "CREATE_CONNECTION")
+                    {
+                        can_manage_templates = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let user = AuthenticatedUser {
+        username: auth.username,
+        data_source: auth.data_source,
+        is_admin,
+        can_manage_templates,
+    };
+
+    let ttl = Duration::from_secs(state.config.auth_cache_ttl_secs);
+    let mut cache = state.auth_cache.write().await;
+    // Periodically prune expired entries to keep memory bounded.
+    if cache.len() > 256 {
+        cache.retain(|_, v| v.expires_at > now);
+    }
+    cache.insert(
+        token.to_string(),
+        CachedAuth {
+            user: user.clone(),
+            expires_at: now + ttl,
+        },
+    );
+
+    Ok(user)
+}
+
+fn extract_token(parts: &Parts) -> Result<&str, ApiError> {
+    parts
+        .headers
+        .get("Guacamole-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Unauthorized("Missing Guacamole-Token header.".into()))
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = extract_token(parts)?;
+        let user = verify_token(state, token).await?;
+        Ok(AuthUser(user))
+    }
+}
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if !user.is_admin {
+            return Err(ApiError::Forbidden(
+                "Administrator permission is required for this action.".into(),
+            ));
+        }
+        Ok(AdminUser(user))
+    }
+}
+
+impl FromRequestParts<AppState> for TemplateEditorUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if !user.can_manage_templates {
+            return Err(ApiError::Forbidden(
+                "Connection management permission is required to edit templates.".into(),
+            ));
+        }
+        Ok(TemplateEditorUser(user))
+    }
+}

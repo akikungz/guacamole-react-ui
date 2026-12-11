@@ -23,49 +23,73 @@ A full-featured **React 18 + TypeScript** frontend replacement for Apache Guacam
   - **Connections Management**: Full CRUD + Clone for connections (dynamic schema-driven forms for SSH, VNC, RDP, Telnet, Kubernetes + concurrency/load-balancing/guacd attributes), organizational & balancing connection groups, sharing profiles, and **Bulk Connection Import** (CSV / JSON with preview & duplicate handling).
   - **Users & User Groups Management**: Full CRUD + Clone for users and user groups, schema-driven user/group attributes, group memberships (member users, member groups, parent groups), system permissions, and searchable connection/group/sharing-profile access trees.
 
+## Companion Rust Customization API (`api-server/`)
+
+Non-Guacamole features (organization branding, shared connection templates, per-user synced preferences, and per-user recent connections) are backed by a lightweight **Rust (Axum + SQLx + PostgreSQL)** service mounted at `/custom-api/*`.
+
+### PostgreSQL Tables (auto-migrated on startup)
+
+- `guac_ui_branding` — singleton org branding, logo, accent color, theme mode (`dark` / `light` / `system`), surface tint, login notice, and footer.
+- `guac_ui_templates` — shared reusable connection templates (`JSONB` parameters & attributes).
+- `guac_ui_user_preferences` — per-user language, timezone, recent-connections cap, input method, OSK layout, and touch mode.
+- `guac_ui_recent_connections` — per-user recent connection history and display thumbnails (capped at 20 per user).
+
+### Endpoints
+
+- `GET /custom-api/health` — health + database check (public)
+- `GET /custom-api/branding` — current organization branding (public, used on `/login`)
+- `PUT /custom-api/branding`, `DELETE /custom-api/branding` — update or reset branding (Guacamole `ADMINISTER` token required)
+- `GET /custom-api/templates`, `GET /custom-api/templates/:id` — list/get shared templates (authenticated)
+- `POST /custom-api/templates`, `PUT /custom-api/templates/:id`, `DELETE /custom-api/templates/:id`, `POST /custom-api/templates/import` — manage templates (`ADMINISTER` or `CREATE_CONNECTION`)
+- `GET /custom-api/preferences`, `PUT /custom-api/preferences` — per-user synced preferences
+- `GET /custom-api/recent`, `PUT /custom-api/recent`, `DELETE /custom-api/recent/*key` — per-user synced recents
+
+Authentication validates the caller's existing `Guacamole-Token` header directly against Guacamole (`/api/tokens` + `effectivePermissions`) with a short in-memory TTL cache. If the Rust API is not running, the frontend falls back cleanly to `localStorage`.
+
 ## Tech Stack
 
-- **Vite** + **React 18** + **TypeScript**
-- **React Router v6**
-- **TanStack Query v5**
-- **Tailwind CSS v4**
-- **guacamole-common-js 1.6**
+- **Frontend**: **Vite** + **React 18** + **TypeScript**, **React Router v6**, **TanStack Query v5**, **Tailwind CSS v4**, **guacamole-common-js 1.6**
+- **Companion API**: **Rust**, **Axum 0.8**, **SQLx 0.8** (PostgreSQL), **Reqwest** (rustls)
 
 ## Quick Start (End-to-End Docker Stack)
 
-The included `docker-compose.yml` spins up PostgreSQL (auto-initialized and seeded), `guacd`, Apache Guacamole 1.6.0, demo SSH (with SFTP) and VNC X11 desktop targets, and this React UI behind nginx:
+The included `docker-compose.yml` spins up PostgreSQL (auto-initialized and seeded), `guacd`, Apache Guacamole 1.6.0, the Rust `custom-api` service, demo SSH (with SFTP) and VNC X11 desktop targets, and this React UI behind nginx:
 
 ```bash
 docker compose up -d --build
 ```
 
 - **New React UI**: `http://localhost:8080`
+- **Rust Customization API**: `http://localhost:3001/custom-api/health` (also proxied at `http://localhost:8080/custom-api/`)
 - **Legacy Guacamole UI** (for side-by-side comparison): `http://localhost:8081/guacamole/`
 - **Demo accounts**: `guacadmin` / `guacadmin` (admin) or `demo` / `demo` (regular user)
 
 ## Standalone Development
 
-Run against any existing Guacamole server (or the `guacamole` service from `docker-compose.yml` on port `8081`):
+Run against any existing Guacamole server (and optionally the Rust `custom-api` on port `3001`):
 
 ```bash
 npm install
-GUACAMOLE_URL=http://localhost:8081/guacamole npm run dev
+GUACAMOLE_URL=http://localhost:8081/guacamole CUSTOM_API_URL=http://localhost:3001 npm run dev
 ```
 
-Vite proxies `/api`, `/websocket-tunnel`, and `/tunnel` to `GUACAMOLE_URL` so everything runs same-origin.
+Vite proxies `/api`, `/custom-api`, `/websocket-tunnel`, and `/tunnel` so everything runs same-origin.
 
 ### Deploying against an existing Guacamole server
 
 ```bash
 docker build -t guacamole-react-ui .
-docker run -p 8080:80 -e GUACAMOLE_UPSTREAM=http://your-guacamole-host:8080/guacamole guacamole-react-ui
+docker run -p 8080:80 \
+  -e GUACAMOLE_UPSTREAM=http://your-guacamole-host:8080/guacamole \
+  -e CUSTOM_API_UPSTREAM=http://your-custom-api-host:3001 \
+  guacamole-react-ui
 ```
 
 ## Scripts
 
 ```bash
-npm run dev       # Start Vite dev server with Guacamole proxy
+npm run dev       # Start Vite dev server with Guacamole + custom-api proxy
 npm run build     # Type-check (tsc -b) and build production bundle
 npm run lint      # Run ESLint
-npm run preview   # Preview production build with Guacamole proxy
+npm run preview   # Preview production build with proxy
 ```

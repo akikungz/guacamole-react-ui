@@ -8,6 +8,7 @@ import { defineConfig, loadEnv } from 'vite'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const target = (env.GUACAMOLE_URL || 'http://localhost:8081/guacamole').replace(/\/$/, '')
+  const customApiTarget = (env.CUSTOM_API_URL || 'http://localhost:3001').replace(/\/$/, '')
   const upstream = new URL(target)
   const prefix = upstream.pathname.replace(/\/$/, '')
 
@@ -18,6 +19,11 @@ export default defineConfig(({ mode }) => {
     rewrite: (path: string) => prefix + path,
   })
 
+  const customApiProxy = {
+    target: customApiTarget,
+    changeOrigin: true,
+  }
+
   return {
     plugins: [react(), tailwindcss()],
     server: {
@@ -25,6 +31,7 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         '/api': proxyEntry(),
+        '/custom-api': customApiProxy,
         '/websocket-tunnel': proxyEntry(true),
         '/tunnel': proxyEntry(),
       },
@@ -32,6 +39,7 @@ export default defineConfig(({ mode }) => {
     preview: {
       proxy: {
         '/api': proxyEntry(),
+        '/custom-api': customApiProxy,
         '/websocket-tunnel': proxyEntry(true),
         '/tunnel': proxyEntry(),
       },

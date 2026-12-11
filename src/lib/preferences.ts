@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { fetchServerPreferences, putServerPreferences } from '../api/customApi'
 import type { TouchInputMode } from '../guacamole/useGuacamoleClient'
 
 export type InputMethod = 'none' | 'osk' | 'text'
@@ -61,7 +62,23 @@ const DEFAULTS: UserPreferences = {
 }
 
 let cached: UserPreferences | null = null
+let apiSyncEnabled = false
+let saveTimer: number | null = null
 const listeners = new Set<() => void>()
+
+function emit() {
+  listeners.forEach((l) => l())
+}
+
+function writeLocal(next: UserPreferences) {
+  cached = next
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    /* storage unavailable */
+  }
+  emit()
+}
 
 export function getPreferences(): UserPreferences {
   if (cached) return cached
@@ -74,16 +91,35 @@ export function getPreferences(): UserPreferences {
   return cached
 }
 
+/** Pull saved preferences for the authenticated user from the Rust API. */
+export async function syncPreferencesFromServer(): Promise<void> {
+  try {
+    const remote = await fetchServerPreferences()
+    apiSyncEnabled = true
+    if (remote) {
+      writeLocal({ ...DEFAULTS, ...remote })
+    }
+  } catch {
+    /* standalone mode — stay on localStorage */
+  }
+}
+
 export function updatePreferences(patch: Partial<UserPreferences>) {
   const next: UserPreferences = { ...getPreferences(), ...patch }
-  next.numberOfRecentConnections = Math.max(1, Math.min(20, Math.round(next.numberOfRecentConnections || 6)))
-  cached = next
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    /* storage unavailable */
+  next.numberOfRecentConnections = Math.max(
+    1,
+    Math.min(20, Math.round(next.numberOfRecentConnections || 6)),
+  )
+  writeLocal(next)
+
+  if (apiSyncEnabled) {
+    if (saveTimer) window.clearTimeout(saveTimer)
+    saveTimer = window.setTimeout(() => {
+      putServerPreferences(getPreferences()).catch(() => {
+        /* non-fatal background sync */
+      })
+    }, 300)
   }
-  listeners.forEach((l) => l())
 }
 
 function subscribe(listener: () => void) {

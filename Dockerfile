@@ -10,7 +10,8 @@ RUN npm run build
 
 # ---- runtime -----------------------------------------------------------------
 FROM nginx:1.27-alpine
-ENV GUACAMOLE_UPSTREAM=http://guacamole:8080/guacamole
+ENV GUACAMOLE_UPSTREAM=http://guacamole:8080/guacamole \
+    CUSTOM_API_UPSTREAM=http://custom-api:3001
 COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80

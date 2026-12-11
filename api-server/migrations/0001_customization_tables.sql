@@ -1,0 +1,75 @@
+-- Customization tables for non-Guacamole features:
+--   1. guac_ui_branding           (singleton org branding & theme config)
+--   2. guac_ui_templates          (shared reusable connection templates)
+--   3. guac_ui_user_preferences   (per-user UI preferences across devices)
+--   4. guac_ui_recent_connections (per-user recent connections & thumbnails)
+
+CREATE TABLE IF NOT EXISTS guac_ui_branding (
+    id            SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    app_name      TEXT         NOT NULL DEFAULT 'Guacamole',
+    tagline       TEXT         NOT NULL DEFAULT 'Remote Desktop Gateway',
+    login_message TEXT         NOT NULL DEFAULT '',
+    footer_text   TEXT         NOT NULL DEFAULT '',
+    logo_url      TEXT         NOT NULL DEFAULT '',
+    accent_color  VARCHAR(7)   NOT NULL DEFAULT '#7fc24b',
+    theme_mode    VARCHAR(16)  NOT NULL DEFAULT 'dark'
+                  CHECK (theme_mode IN ('dark', 'light', 'system')),
+    surface_tint  VARCHAR(16)  NOT NULL DEFAULT 'tinted'
+                  CHECK (surface_tint IN ('tinted', 'neutral')),
+    updated_by    TEXT,
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO guac_ui_branding (id)
+VALUES (1)
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS guac_ui_templates (
+    id          TEXT         PRIMARY KEY,
+    name        TEXT         NOT NULL,
+    description TEXT         NOT NULL DEFAULT '',
+    protocol    VARCHAR(32)  NOT NULL,
+    parameters  JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    attributes  JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    created_by  TEXT,
+    updated_by  TEXT,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_guac_ui_templates_protocol
+    ON guac_ui_templates (protocol);
+
+CREATE INDEX IF NOT EXISTS idx_guac_ui_templates_updated_at
+    ON guac_ui_templates (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS guac_ui_user_preferences (
+    username                    TEXT        PRIMARY KEY,
+    language                    VARCHAR(16) NOT NULL DEFAULT 'en',
+    timezone                    TEXT        NOT NULL DEFAULT 'UTC',
+    show_recent_connections     BOOLEAN     NOT NULL DEFAULT TRUE,
+    number_of_recent_connections SMALLINT   NOT NULL DEFAULT 6
+                                CHECK (number_of_recent_connections BETWEEN 1 AND 20),
+    touch_mode                  VARCHAR(16) NOT NULL DEFAULT 'touchpad'
+                                CHECK (touch_mode IN ('touchpad', 'touchscreen')),
+    input_method                VARCHAR(16) NOT NULL DEFAULT 'none'
+                                CHECK (input_method IN ('none', 'osk', 'text')),
+    osk_layout                  VARCHAR(32) NOT NULL DEFAULT 'en-us-qwerty',
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS guac_ui_recent_connections (
+    username       TEXT        NOT NULL,
+    connection_key TEXT        NOT NULL,
+    data_source    TEXT        NOT NULL,
+    target_type    VARCHAR(4)  NOT NULL CHECK (target_type IN ('c', 'g', 'a')),
+    target_id      TEXT        NOT NULL,
+    name           TEXT        NOT NULL,
+    protocol       VARCHAR(32),
+    thumbnail      TEXT,
+    last_used      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (username, connection_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_guac_ui_recent_user_used
+    ON guac_ui_recent_connections (username, last_used DESC);

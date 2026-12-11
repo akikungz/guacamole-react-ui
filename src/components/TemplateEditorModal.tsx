@@ -7,7 +7,7 @@ import {
   type ConnectionTemplate,
 } from '../lib/connectionTemplates'
 import { protocolLabel } from '../lib/format'
-import { XIcon } from './Icons'
+import { AlertTriangleIcon, XIcon } from './Icons'
 import { SchemaForm } from './SchemaForm'
 
 interface TemplateEditorModalProps {
@@ -23,6 +23,8 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
   const [description, setDescription] = useState(template?.description ?? '')
   const [protocol, setProtocol] = useState(template?.protocol ?? 'ssh')
   const [parameters, setParameters] = useState<Record<string, string>>(template?.parameters ?? {})
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const protocolsQuery = useQuery({
     queryKey: ['schema-protocols', dataSource],
@@ -34,29 +36,38 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
   const protocolKeys = Object.keys(protocols).sort()
   const activeProto = protocols[protocol]
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
     const cleanParams: Record<string, string> = {}
     for (const [k, v] of Object.entries(parameters)) {
       if (v !== '' && v != null) cleanParams[k] = v
     }
-    if (isEdit && template) {
-      updateTemplate(template.id, {
-        name: name.trim(),
-        description: description.trim(),
-        protocol,
-        parameters: cleanParams,
-      })
-    } else {
-      createTemplate({
-        name: name.trim(),
-        description: description.trim(),
-        protocol,
-        parameters: cleanParams,
-      })
+    setSaving(true)
+    setError(null)
+    try {
+      if (isEdit && template) {
+        await updateTemplate(template.id, {
+          name: name.trim(),
+          description: description.trim(),
+          protocol,
+          parameters: cleanParams,
+          attributes: template.attributes,
+        })
+      } else {
+        await createTemplate({
+          name: name.trim(),
+          description: description.trim(),
+          protocol,
+          parameters: cleanParams,
+        })
+      }
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save template.')
+    } finally {
+      setSaving(false)
     }
-    onClose()
   }
 
   return (
@@ -155,6 +166,13 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
               />
             </div>
           )}
+
+          {error && (
+            <div className="flex items-center gap-2 rounded-xl bg-danger-900/70 px-3.5 py-2.5 text-xs text-danger-400 ring-1 ring-danger-500/30">
+              <AlertTriangleIcon className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
         </form>
 
         <div className="flex justify-end gap-2 border-t hairline bg-ink-950/50 px-6 py-3.5">
@@ -168,9 +186,10 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
           <button
             type="submit"
             form="template-editor-form"
-            className="rounded-xl bg-avocado-500 px-5 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400"
+            disabled={saving}
+            className="rounded-xl bg-avocado-500 px-5 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
           >
-            {isEdit ? 'Save template' : 'Create template'}
+            {saving ? 'Saving…' : isEdit ? 'Save template' : 'Create template'}
           </button>
         </div>
       </div>

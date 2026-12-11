@@ -1,4 +1,12 @@
 import { useSyncExternalStore } from 'react'
+import {
+  deleteServerTemplate,
+  fetchServerTemplates,
+  postImportServerTemplates,
+  postServerTemplate,
+  putServerTemplate,
+  type TemplateInput,
+} from '../api/customApi'
 
 export interface ConnectionTemplate {
   id: string
@@ -8,6 +16,8 @@ export interface ConnectionTemplate {
   parameters: Record<string, string>
   attributes: Record<string, string | null>
   builtIn?: boolean
+  createdBy?: string | null
+  updatedBy?: string | null
   createdAt: number
   updatedAt: number
 }
@@ -109,6 +119,11 @@ export function stripSecretParams(params: Record<string, string>): Record<string
 const listeners = new Set<() => void>()
 let cachedCustom: ConnectionTemplate[] | null = null
 let cachedAll: ConnectionTemplate[] | null = null
+let apiConnected = false
+
+function emit() {
+  listeners.forEach((l) => l())
+}
 
 function readCustom(): ConnectionTemplate[] {
   if (cachedCustom) return cachedCustom
@@ -130,7 +145,11 @@ function writeCustom(list: ConnectionTemplate[]) {
   } catch {
     /* storage unavailable */
   }
-  listeners.forEach((l) => l())
+  emit()
+}
+
+export function isTemplatesApiConnected(): boolean {
+  return apiConnected
 }
 
 export function getAllTemplates(): ConnectionTemplate[] {
@@ -144,48 +163,79 @@ export function getTemplateById(id: string): ConnectionTemplate | undefined {
   return getAllTemplates().find((t) => t.id === id)
 }
 
-export function createTemplate(input: {
-  name: string
-  description: string
-  protocol: string
-  parameters: Record<string, string>
-  attributes?: Record<string, string | null>
-}): ConnectionTemplate {
-  const now = Date.now()
-  const tpl: ConnectionTemplate = {
-    id: `tpl-${now}-${Math.random().toString(36).slice(2, 7)}`,
-    name: input.name.trim(),
-    description: input.description.trim(),
-    protocol: input.protocol,
-    parameters: { ...input.parameters },
-    attributes: { ...(input.attributes ?? {}) },
-    builtIn: false,
-    createdAt: now,
-    updatedAt: now,
+/** Pull shared organization templates from the Rust API (PostgreSQL). */
+export async function syncTemplatesFromServer(): Promise<void> {
+  try {
+    const remote = await fetchServerTemplates()
+    apiConnected = true
+    writeCustom(remote.map((t) => ({ ...t, builtIn: false })))
+  } catch {
+    /* standalone mode without Rust API — keep localStorage templates */
   }
-  writeCustom([tpl, ...readCustom()])
-  return tpl
 }
 
-export function updateTemplate(
+export async function createTemplate(input: TemplateInput): Promise<ConnectionTemplate> {
+  if (apiConnected) {
+    const created = await postServerTemplate(input)
+    const entry: ConnectionTemplate = { ...created, builtIn: false }
+    writeCustom([entry, ...readCustom().filter((t) => t.id !== entry.id)])
+    return entry
+  }
+  // Try API first in case it came online; fall back to localStorage on network/502 error.
+  try {
+    const created = await postServerTemplate(input)
+    apiConnected = true
+    const entry: ConnectionTemplate = { ...created, builtIn: false }
+    writeCustom([entry, ...readCustom().filter((t) => t.id !== entry.id)])
+    return entry
+  } catch {
+    const now = Date.now()
+    const tpl: ConnectionTemplate = {
+      id: `tpl-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      name: input.name.trim(),
+      description: input.description.trim(),
+      protocol: input.protocol,
+      parameters: { ...input.parameters },
+      attributes: { ...(input.attributes ?? {}) },
+      builtIn: false,
+      createdAt: now,
+      updatedAt: now,
+    }
+    writeCustom([tpl, ...readCustom()])
+    return tpl
+  }
+}
+
+export async function updateTemplate(
   id: string,
-  patch: Partial<Pick<ConnectionTemplate, 'name' | 'description' | 'protocol' | 'parameters' | 'attributes'>>,
-) {
-  const next = readCustom().map((t) =>
-    t.id === id
-      ? {
-          ...t,
-          ...patch,
-          name: patch.name !== undefined ? patch.name.trim() : t.name,
-          description: patch.description !== undefined ? patch.description.trim() : t.description,
-          updatedAt: Date.now(),
-        }
-      : t,
-  )
+  patch: TemplateInput,
+): Promise<ConnectionTemplate | undefined> {
+  if (apiConnected) {
+    const updated = await putServerTemplate(id, patch)
+    const entry: ConnectionTemplate = { ...updated, builtIn: false }
+    writeCustom(readCustom().map((t) => (t.id === id ? entry : t)))
+    return entry
+  }
+
+  let updatedEntry: ConnectionTemplate | undefined
+  const next = readCustom().map((t) => {
+    if (t.id !== id) return t
+    updatedEntry = {
+      ...t,
+      name: patch.name.trim(),
+      description: patch.description.trim(),
+      protocol: patch.protocol,
+      parameters: { ...patch.parameters },
+      attributes: { ...(patch.attributes ?? t.attributes) },
+      updatedAt: Date.now(),
+    }
+    return updatedEntry
+  })
   writeCustom(next)
+  return updatedEntry
 }
 
-export function duplicateTemplate(source: ConnectionTemplate): ConnectionTemplate {
+export async function duplicateTemplate(source: ConnectionTemplate): Promise<ConnectionTemplate> {
   return createTemplate({
     name: `${source.name} (Copy)`,
     description: source.description,
@@ -195,7 +245,10 @@ export function duplicateTemplate(source: ConnectionTemplate): ConnectionTemplat
   })
 }
 
-export function deleteTemplate(id: string) {
+export async function deleteTemplate(id: string): Promise<void> {
+  if (apiConnected) {
+    await deleteServerTemplate(id)
+  }
   writeCustom(readCustom().filter((t) => t.id !== id))
 }
 
@@ -203,24 +256,25 @@ export function exportCustomTemplatesJson(): string {
   return JSON.stringify(readCustom(), null, 2)
 }
 
-export function importTemplatesJson(jsonText: string): number {
+export async function importTemplatesJson(jsonText: string): Promise<number> {
   const parsed = JSON.parse(jsonText) as unknown
   if (!Array.isArray(parsed)) throw new Error('Template file must contain a JSON array.')
-  const now = Date.now()
-  const incoming: ConnectionTemplate[] = []
+  const inputs: TemplateInput[] = []
   for (const item of parsed) {
     if (!item || typeof item !== 'object') continue
     const obj = item as Record<string, unknown>
     const name = String(obj.name ?? '').trim()
     const protocol = String(obj.protocol ?? '').trim().toLowerCase()
     if (!name || !protocol) continue
-    incoming.push({
-      id: `tpl-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    inputs.push({
       name,
       description: String(obj.description ?? '').trim(),
       protocol,
       parameters: Object.fromEntries(
-        Object.entries((obj.parameters as Record<string, unknown>) ?? {}).map(([k, v]) => [k, String(v ?? '')]),
+        Object.entries((obj.parameters as Record<string, unknown>) ?? {}).map(([k, v]) => [
+          k,
+          String(v ?? ''),
+        ]),
       ),
       attributes: Object.fromEntries(
         Object.entries((obj.attributes as Record<string, unknown>) ?? {}).map(([k, v]) => [
@@ -228,12 +282,28 @@ export function importTemplatesJson(jsonText: string): number {
           v == null ? null : String(v),
         ]),
       ),
-      builtIn: false,
-      createdAt: now,
-      updatedAt: now,
     })
   }
-  if (!incoming.length) throw new Error('No valid templates found in file.')
+  if (!inputs.length) throw new Error('No valid templates found in file.')
+
+  if (apiConnected) {
+    const created = await postImportServerTemplates(inputs)
+    writeCustom([...created.map((t) => ({ ...t, builtIn: false })), ...readCustom()])
+    return created.length
+  }
+
+  const now = Date.now()
+  const incoming: ConnectionTemplate[] = inputs.map((inp) => ({
+    id: `tpl-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    name: inp.name,
+    description: inp.description,
+    protocol: inp.protocol,
+    parameters: inp.parameters,
+    attributes: inp.attributes ?? {},
+    builtIn: false,
+    createdAt: now,
+    updatedAt: now,
+  }))
   writeCustom([...incoming, ...readCustom()])
   return incoming.length
 }
@@ -256,4 +326,8 @@ function subscribe(listener: () => void) {
 
 export function useConnectionTemplates(): ConnectionTemplate[] {
   return useSyncExternalStore(subscribe, getAllTemplates)
+}
+
+export function useTemplatesApiStatus(): boolean {
+  return useSyncExternalStore(subscribe, isTemplatesApiConnected)
 }

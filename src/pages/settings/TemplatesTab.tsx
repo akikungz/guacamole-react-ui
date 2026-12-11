@@ -23,6 +23,7 @@ import {
   exportCustomTemplatesJson,
   importTemplatesJson,
   useConnectionTemplates,
+  useTemplatesApiStatus,
   type ConnectionTemplate,
 } from '../../lib/connectionTemplates'
 import { protocolLabel } from '../../lib/format'
@@ -35,6 +36,7 @@ export function TemplatesTab({
   permissions?: Permissions
 }) {
   const templates = useConnectionTemplates()
+  const apiConnected = useTemplatesApiStatus()
   const [search, setSearch] = useState('')
   const [protocolFilter, setProtocolFilter] = useState<string | null>(null)
   const [instantiating, setInstantiating] = useState<ConnectionTemplate | null>(null)
@@ -84,7 +86,7 @@ export function TemplatesTab({
   const handleImport = async (file: File) => {
     try {
       const text = await file.text()
-      const count = importTemplatesJson(text)
+      const count = await importTemplatesJson(text)
       setNotice({ type: 'ok', text: `Imported ${count} ${count === 1 ? 'template' : 'templates'}.` })
     } catch (err) {
       setNotice({
@@ -99,15 +101,23 @@ export function TemplatesTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1 max-w-md">
-          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-400" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter templates…"
-            className="field pl-9 py-2 text-sm"
-          />
+        <div className="flex flex-1 items-center gap-3 max-w-xl">
+          <div className="relative flex-1">
+            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter templates…"
+              className="field pl-9 py-2 text-sm"
+            />
+          </div>
+          {apiConnected && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 shrink-0 rounded-full bg-avocado-900/70 px-2.5 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-avocado-600/40">
+              <span className="h-1.5 w-1.5 rounded-full bg-avocado-400" />
+              Shared (PostgreSQL)
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -289,9 +299,16 @@ export function TemplatesTab({
                     <button
                       type="button"
                       title="Duplicate template"
-                      onClick={() => {
-                        const copy = duplicateTemplate(tpl)
-                        setNotice({ type: 'ok', text: `Duplicated template as "${copy.name}".` })
+                      onClick={async () => {
+                        try {
+                          const copy = await duplicateTemplate(tpl)
+                          setNotice({ type: 'ok', text: `Duplicated template as "${copy.name}".` })
+                        } catch (err) {
+                          setNotice({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to duplicate template.',
+                          })
+                        }
                       }}
                       className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100"
                     >
@@ -310,9 +327,16 @@ export function TemplatesTab({
                         <button
                           type="button"
                           title="Delete template"
-                          onClick={() => {
-                            deleteTemplate(tpl.id)
-                            setNotice({ type: 'ok', text: `Deleted template "${tpl.name}".` })
+                          onClick={async () => {
+                            try {
+                              await deleteTemplate(tpl.id)
+                              setNotice({ type: 'ok', text: `Deleted template "${tpl.name}".` })
+                            } catch (err) {
+                              setNotice({
+                                type: 'err',
+                                text: err instanceof Error ? err.message : 'Unable to delete template.',
+                              })
+                            }
                           }}
                           className="rounded-lg p-1.5 text-ink-400 hover:bg-danger-900/70 hover:text-danger-400"
                         >

@@ -16,6 +16,11 @@ export function apiUrl(path: string): string {
   return `${GUACAMOLE_BASE}api/${path.replace(/^\//, '')}`
 }
 
+/** Absolute or root-relative URL to the companion Rust customization API. */
+export function customApiUrl(path: string): string {
+  return `${GUACAMOLE_BASE}custom-api/${path.replace(/^\//, '')}`
+}
+
 /** WebSocket tunnel URL (ws:// or wss://), resolved against the page origin. */
 export function websocketTunnelUrl(): string {
   const url = new URL(`${GUACAMOLE_BASE}websocket-tunnel`, window.location.href)

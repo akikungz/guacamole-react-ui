@@ -77,16 +77,42 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  custom-api:
+    build:
+      context: ./api-server
+      dockerfile: Dockerfile
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3001"
+      DATABASE_URL: postgres://guacamole_user:guacamole_pass@postgres:5432/guacamole_db
+      GUACAMOLE_URL: http://guacamole:8080/guacamole
+      RUST_LOG: guacamole_custom_api=info,tower_http=info
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      guacamole:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3001/custom-api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   ui:
     build:
       context: .
       dockerfile: Dockerfile
     environment:
       GUACAMOLE_UPSTREAM: http://guacamole:8080/guacamole
+      CUSTOM_API_UPSTREAM: http://custom-api:3001
     ports:
       - "8080:80"
     depends_on:
       - guacamole
+      - custom-api
     restart: unless-stopped
 
   ssh-target:

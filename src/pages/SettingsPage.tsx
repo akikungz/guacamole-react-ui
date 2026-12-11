@@ -167,7 +167,7 @@ export function SettingsPage() {
         {/* Active tab content */}
         <div role="tabpanel">
           {activeTab === 'preferences' && <PreferencesTab />}
-          {activeTab === 'branding' && <BrandingTab />}
+          {activeTab === 'branding' && <BrandingTab isAdmin={sys.has('ADMINISTER')} />}
           {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
           {activeTab === 'connections' && (
             <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />

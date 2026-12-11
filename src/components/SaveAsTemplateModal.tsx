@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { createTemplate, stripSecretParams } from '../lib/connectionTemplates'
-import { CheckIcon, XIcon } from './Icons'
+import { AlertTriangleIcon, CheckIcon, XIcon } from './Icons'
 import { ProtocolBadge } from './ProtocolBadge'
 
 interface SaveAsTemplateModalProps {
@@ -24,24 +24,34 @@ export function SaveAsTemplateModal({
   const [description, setDescription] = useState('')
   const [stripSecrets, setStripSecrets] = useState(true)
   const [stripHostname, setStripHostname] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
     const nextParams = stripSecrets ? stripSecretParams(parameters) : { ...parameters }
     if (stripHostname) delete nextParams.hostname
 
-    const created = createTemplate({
-      name: name.trim(),
-      description: description.trim() || `Saved from ${defaultName}`,
-      protocol,
-      parameters: nextParams,
-      attributes,
-    })
-    setSaved(true)
-    onSaved?.(created.name)
-    window.setTimeout(onClose, 850)
+    setSaving(true)
+    setError(null)
+    try {
+      const created = await createTemplate({
+        name: name.trim(),
+        description: description.trim() || `Saved from ${defaultName}`,
+        protocol,
+        parameters: nextParams,
+        attributes,
+      })
+      setSaved(true)
+      onSaved?.(created.name)
+      window.setTimeout(onClose, 850)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save template.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -126,6 +136,13 @@ export function SaveAsTemplateModal({
               </label>
             </div>
 
+            {error && (
+              <div className="flex items-center gap-2 rounded-xl bg-danger-900/70 px-3.5 py-2.5 text-xs text-danger-400 ring-1 ring-danger-500/30">
+                <AlertTriangleIcon className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -137,9 +154,10 @@ export function SaveAsTemplateModal({
               <button
                 id="confirm-save-template"
                 type="submit"
-                className="rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400"
+                disabled={saving}
+                className="rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
               >
-                Save template
+                {saving ? 'Saving…' : 'Save template'}
               </button>
             </div>
           </form>

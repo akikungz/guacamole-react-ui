@@ -1,0 +1,177 @@
+import { customApiUrl } from '../config'
+import { currentToken } from './http'
+import type { OrganizationBranding } from '../lib/branding'
+import type { ConnectionTemplate } from '../lib/connectionTemplates'
+import type { UserPreferences } from '../lib/preferences'
+import type { RecentConnection } from '../lib/recentConnections'
+
+export class CustomApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, message: string, code = 'CUSTOM_API_ERROR') {
+    super(message)
+    this.name = 'CustomApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+async function customRequest<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+    json?: unknown
+    auth?: boolean
+  } = {},
+): Promise<T> {
+  const { method = 'GET', json, auth = true } = options
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (auth) {
+    const token = currentToken()
+    if (token) headers['Guacamole-Token'] = token
+  }
+  let body: BodyInit | undefined
+  if (json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(json)
+  }
+
+  let res: Response
+  try {
+    res = await fetch(customApiUrl(path), {
+      method,
+      headers,
+      body,
+      credentials: 'same-origin',
+    })
+  } catch {
+    throw new CustomApiError(0, 'Customization API is unreachable.', 'NETWORK_ERROR')
+  }
+
+  if (res.status === 204) return undefined as T
+
+  const contentType = res.headers.get('content-type') ?? ''
+  const text = await res.text()
+  let parsed: unknown = null
+  if (text && contentType.includes('json')) {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (parsed ?? {}) as { error?: string; code?: string }
+    throw new CustomApiError(
+      res.status,
+      errObj.error || `Customization API request failed (HTTP ${res.status})`,
+      errObj.code || 'HTTP_ERROR',
+    )
+  }
+
+  if (!contentType.includes('json')) {
+    throw new CustomApiError(502, 'Customization API returned a non-JSON response.', 'INVALID_RESPONSE')
+  }
+
+  return parsed as T
+}
+
+// ---- Capabilities -----------------------------------------------------------
+
+export interface CustomApiCapabilities {
+  username: string
+  dataSource: string
+  isAdmin: boolean
+  canManageTemplates: boolean
+}
+
+export function fetchCustomApiCapabilities(): Promise<CustomApiCapabilities> {
+  return customRequest<CustomApiCapabilities>('me/capabilities')
+}
+
+// ---- Branding ---------------------------------------------------------------
+
+export interface ServerBranding extends OrganizationBranding {
+  updatedBy?: string | null
+  updatedAt?: string
+}
+
+export function fetchServerBranding(): Promise<ServerBranding> {
+  return customRequest<ServerBranding>('branding', { auth: false })
+}
+
+export function putServerBranding(branding: OrganizationBranding): Promise<ServerBranding> {
+  return customRequest<ServerBranding>('branding', { method: 'PUT', json: branding })
+}
+
+export function deleteServerBranding(): Promise<ServerBranding> {
+  return customRequest<ServerBranding>('branding', { method: 'DELETE' })
+}
+
+// ---- Connection Templates ---------------------------------------------------
+
+export interface TemplateInput {
+  name: string
+  description: string
+  protocol: string
+  parameters: Record<string, string>
+  attributes?: Record<string, string | null>
+}
+
+export function fetchServerTemplates(): Promise<ConnectionTemplate[]> {
+  return customRequest<ConnectionTemplate[]>('templates')
+}
+
+export function postServerTemplate(input: TemplateInput): Promise<ConnectionTemplate> {
+  return customRequest<ConnectionTemplate>('templates', { method: 'POST', json: input })
+}
+
+export function putServerTemplate(id: string, input: TemplateInput): Promise<ConnectionTemplate> {
+  return customRequest<ConnectionTemplate>(`templates/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteServerTemplate(id: string): Promise<void> {
+  return customRequest<void>(`templates/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function postImportServerTemplates(items: TemplateInput[]): Promise<ConnectionTemplate[]> {
+  return customRequest<ConnectionTemplate[]>('templates/import', { method: 'POST', json: items })
+}
+
+// ---- User Preferences -------------------------------------------------------
+
+export function fetchServerPreferences(): Promise<UserPreferences | null> {
+  return customRequest<UserPreferences | null>('preferences')
+}
+
+export function putServerPreferences(prefs: UserPreferences): Promise<UserPreferences> {
+  return customRequest<UserPreferences>('preferences', { method: 'PUT', json: prefs })
+}
+
+// ---- Recent Connections -----------------------------------------------------
+
+export function fetchServerRecents(): Promise<RecentConnection[]> {
+  return customRequest<RecentConnection[]>('recent')
+}
+
+export function putServerRecent(entry: {
+  identifier: RecentConnection['identifier']
+  name: string
+  protocol?: string
+  thumbnail?: string
+}): Promise<RecentConnection> {
+  return customRequest<RecentConnection>('recent', { method: 'PUT', json: entry })
+}
+
+export function deleteServerRecent(key: string): Promise<void> {
+  const encoded = key
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+  return customRequest<void>(`recent/${encoded}`, { method: 'DELETE' })
+}
