@@ -1,0 +1,101 @@
+# Production-style compose file using pre-built images from GitHub Container Registry (GHCR).
+#
+# Usage:
+#   docker compose -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.ghcr.yml up -d
+#
+# Override registry/tag if using a fork or pinned release:
+#   IMAGE_OWNER=akikungz IMAGE_TAG=latest docker compose -f docker-compose.ghcr.yml up -d
+
+name: guacamole-react-ui
+
+services:
+  initdb:
+    image: guacamole/guacamole:1.6.0
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ ! -f /initdb/001-schema.sql ]; then
+          /opt/guacamole/bin/initdb.sh --postgresql > /initdb/001-schema.sql
+          chmod 644 /initdb/001-schema.sql
+        fi
+    volumes:
+      - initdb:/initdb
+    restart: "no"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-guacamole_db}
+      POSTGRES_USER: ${POSTGRES_USER:-guacamole_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-guacamole_pass}
+    volumes:
+      - initdb:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    depends_on:
+      initdb:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-guacamole_user} -d ${POSTGRES_DB:-guacamole_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    environment:
+      GUACD_HOSTNAME: guacd
+      POSTGRESQL_HOSTNAME: postgres
+      POSTGRESQL_DATABASE: ${POSTGRES_DB:-guacamole_db}
+      POSTGRESQL_USERNAME: ${POSTGRES_USER:-guacamole_user}
+      POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:-guacamole_pass}
+      REMOTE_IP_VALVE_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      guacd:
+        condition: service_started
+    restart: unless-stopped
+
+  custom-api:
+    image: ghcr.io/${IMAGE_OWNER:-akikungz}/guacamole-react-ui-custom-api:${IMAGE_TAG:-latest}
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3001"
+      DATABASE_URL: postgres://${POSTGRES_USER:-guacamole_user}:${POSTGRES_PASSWORD:-guacamole_pass}@postgres:5432/${POSTGRES_DB:-guacamole_db}
+      GUACAMOLE_URL: http://guacamole:8080/guacamole
+      RUST_LOG: guacamole_custom_api=info,tower_http=info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      guacamole:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3001/custom-api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  ui:
+    image: ghcr.io/${IMAGE_OWNER:-akikungz}/guacamole-react-ui:${IMAGE_TAG:-latest}
+    environment:
+      GUACAMOLE_UPSTREAM: http://guacamole:8080/guacamole
+      CUSTOM_API_UPSTREAM: http://custom-api:3001
+    ports:
+      - "${UI_PORT:-8080}:80"
+    depends_on:
+      - guacamole
+      - custom-api
+    restart: unless-stopped
+
+volumes:
+  initdb:
+  pgdata:

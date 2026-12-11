@@ -75,14 +75,27 @@ GUACAMOLE_URL=http://localhost:8081/guacamole CUSTOM_API_URL=http://localhost:30
 
 Vite proxies `/api`, `/custom-api`, `/websocket-tunnel`, and `/tunnel` so everything runs same-origin.
 
+### Pre-Built Images via GitHub Container Registry (GHCR)
+
+Pushing to `main` or tagging a release (`v*.*.*`) automatically builds and publishes both images to GHCR via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml):
+
+- `ghcr.io/akikungz/guacamole-react-ui:latest`
+- `ghcr.io/akikungz/guacamole-react-ui-custom-api:latest`
+
+Run directly from pre-built GHCR images without building locally:
+
+```bash
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
 ### Deploying against an existing Guacamole server
 
 ```bash
-docker build -t guacamole-react-ui .
 docker run -p 8080:80 \
   -e GUACAMOLE_UPSTREAM=http://your-guacamole-host:8080/guacamole \
   -e CUSTOM_API_UPSTREAM=http://your-custom-api-host:3001 \
-  guacamole-react-ui
+  ghcr.io/akikungz/guacamole-react-ui:latest
 ```
 
 ## Scripts
