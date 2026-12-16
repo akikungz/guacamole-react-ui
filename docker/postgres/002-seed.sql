@@ -54,6 +54,16 @@ CROSS JOIN (VALUES
 ) AS p(name, value)
 WHERE c.protocol = 'vnc';
 
+-- Mandatory default session recording parameters (all protocols)
+INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+SELECT c.connection_id, p.name, p.value
+FROM guacamole_connection c
+CROSS JOIN (VALUES
+    ('recording-path',        '${HISTORY_PATH}/${HISTORY_UUID}'),
+    ('recording-name',        'recording'),
+    ('create-recording-path', 'true')
+) AS p(name, value);
+
 -- Permissions: both users may use every connection and group
 INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
 SELECT e.entity_id, c.connection_id, 'READ'

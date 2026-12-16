@@ -29,8 +29,11 @@ services:
         fi
         cp /seed/*.sql /initdb/
         chmod 644 /initdb/*.sql
+        mkdir -p /record
+        chmod 1777 /record
     volumes:
       - initdb:/initdb
+      - recordings:/record
       - ./docker/postgres:/seed:ro
     restart: "no"
 
@@ -55,6 +58,8 @@ services:
 
   guacd:
     image: guacamole/guacd:1.6.0
+    volumes:
+      - recordings:/record
     restart: unless-stopped
 
   guacamole:
@@ -67,6 +72,10 @@ services:
       POSTGRESQL_PASSWORD: guacamole_pass
       # Trust X-Forwarded-For from the nginx front-end so history shows real client IPs
       REMOTE_IP_VALVE_ENABLED: "true"
+      # Enable built-in session recording storage & in-browser playback
+      RECORDING_SEARCH_PATH: /record
+    volumes:
+      - recordings:/record:ro
     ports:
       # Direct access to the webapp (legacy UI + API) - handy for `npm run dev`
       - "8081:8080"
@@ -134,3 +143,4 @@ services:
 volumes:
   initdb:
   pgdata:
+  recordings:

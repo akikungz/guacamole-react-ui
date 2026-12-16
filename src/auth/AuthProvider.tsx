@@ -6,6 +6,7 @@ import type { AuthResult } from '../api/types'
 import { syncTemplatesFromServer } from '../lib/connectionTemplates'
 import { syncPreferencesFromServer } from '../lib/preferences'
 import { syncRecentsFromServer } from '../lib/recentConnections'
+import { syncSecurityPolicyFromServer } from '../lib/securityPolicy'
 
 /** Same key as the legacy AngularJS UI so existing sessions carry over. */
 const TOKEN_KEY = 'GUAC_AUTH_TOKEN'
@@ -59,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void syncTemplatesFromServer()
       void syncPreferencesFromServer()
       void syncRecentsFromServer(result.username)
+      void syncSecurityPolicyFromServer()
     }
   }, [])
 

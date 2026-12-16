@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import Guacamole from 'guacamole-common-js'
 import { recordingLogUrl } from '../api/endpoints'
 import { currentToken } from '../api/http'
+import { useSession } from '../auth/useAuth'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -10,11 +11,14 @@ import {
   MinimizeIcon,
   PauseIcon,
   PlayIcon,
+  ShieldIcon,
 } from '../components/Icons'
+import { SessionWatermark } from '../components/SessionWatermark'
 import { formatDuration } from '../lib/format'
 
 export function RecordingPlayerPage() {
   const { dataSource = '', identifier = '', name = '' } = useParams()
+  const session = useSession()
   const viewportRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const recordingRef = useRef<Guacamole.SessionRecording | null>(null)
@@ -139,6 +143,10 @@ export function RecordingPlayerPage() {
             History
           </Link>
           <span className="truncate font-mono text-xs text-ink-200">{name}</span>
+          <span className="hidden sm:inline-flex items-center gap-1 rounded bg-avocado-500/15 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wider text-avocado-300 ring-1 ring-avocado-500/30">
+            <ShieldIcon className="w-3 h-3" />
+            Audit Playback
+          </span>
           {!loaded && !error && <span className="text-xs text-ink-400">Loading recording…</span>}
         </div>
 
@@ -155,6 +163,12 @@ export function RecordingPlayerPage() {
       {/* Canvas stage */}
       <div ref={viewportRef} className="relative flex-1 flex items-center justify-center overflow-hidden p-3">
         <div ref={hostRef} className="guac-display" />
+        <SessionWatermark
+          username={session.username}
+          connectionName={name}
+          subtextOverride="AUDIT PLAYBACK"
+          guard
+        />
         {error && (
           <div className="absolute inset-0 flex items-center justify-center bg-ink-950/90 p-4">
             <div className="surface-float max-w-md w-full p-6 text-center ring-1 ring-danger-500/30">

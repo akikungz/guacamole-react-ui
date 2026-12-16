@@ -118,6 +118,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .delete(routes::branding::reset_branding),
         )
         .route(
+            "/security-policy",
+            get(routes::security::get_security_policy)
+                .put(routes::security::update_security_policy)
+                .delete(routes::security::reset_security_policy),
+        )
+        .route(
             "/templates",
             get(routes::templates::list_templates).post(routes::templates::create_template),
         )

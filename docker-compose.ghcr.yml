@@ -21,8 +21,11 @@ services:
           /opt/guacamole/bin/initdb.sh --postgresql > /initdb/001-schema.sql
           chmod 644 /initdb/001-schema.sql
         fi
+        mkdir -p /record
+        chmod 1777 /record
     volumes:
       - initdb:/initdb
+      - recordings:/record
     restart: "no"
 
   postgres:
@@ -46,6 +49,8 @@ services:
 
   guacd:
     image: guacamole/guacd:1.6.0
+    volumes:
+      - recordings:/record
     restart: unless-stopped
 
   guacamole:
@@ -57,6 +62,9 @@ services:
       POSTGRESQL_USERNAME: ${POSTGRES_USER:-guacamole_user}
       POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:-guacamole_pass}
       REMOTE_IP_VALVE_ENABLED: "true"
+      RECORDING_SEARCH_PATH: /record
+    volumes:
+      - recordings:/record:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,3 +107,4 @@ services:
 volumes:
   initdb:
   pgdata:
+  recordings:

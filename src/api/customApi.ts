@@ -4,6 +4,7 @@ import type { OrganizationBranding } from '../lib/branding'
 import type { ConnectionTemplate } from '../lib/connectionTemplates'
 import type { UserPreferences } from '../lib/preferences'
 import type { RecentConnection } from '../lib/recentConnections'
+import type { SecurityPolicy } from '../lib/securityPolicy'
 
 export class CustomApiError extends Error {
   readonly status: number
@@ -174,4 +175,23 @@ export function deleteServerRecent(key: string): Promise<void> {
     .map((seg) => encodeURIComponent(seg))
     .join('/')
   return customRequest<void>(`recent/${encoded}`, { method: 'DELETE' })
+}
+
+// ---- Security & Watermark Policy -------------------------------------------
+
+export interface ServerSecurityPolicy extends SecurityPolicy {
+  updatedBy?: string | null
+  updatedAt?: string
+}
+
+export function fetchServerSecurityPolicy(): Promise<ServerSecurityPolicy> {
+  return customRequest<ServerSecurityPolicy>('security-policy')
+}
+
+export function putServerSecurityPolicy(policy: SecurityPolicy): Promise<ServerSecurityPolicy> {
+  return customRequest<ServerSecurityPolicy>('security-policy', { method: 'PUT', json: policy })
+}
+
+export function deleteServerSecurityPolicy(): Promise<ServerSecurityPolicy> {
+  return customRequest<ServerSecurityPolicy>('security-policy', { method: 'DELETE' })
 }

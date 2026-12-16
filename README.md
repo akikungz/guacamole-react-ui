@@ -15,13 +15,16 @@ A full-featured **React 18 + TypeScript** frontend replacement for Apache Guacam
   - Bidirectional clipboard sync (browser clipboard + live drawer editor).
   - Drag-and-drop file uploads anywhere on the display (4 MiB chunked HTTP streaming), automatic stream downloads, and an interactive SFTP / RDP drive file browser.
   - Live editable connection parameters (`onargv`), interactive `onrequired` credential prompts, quick key shortcuts (`Ctrl+Alt+Del`, `Esc`, `Tab`, `Alt+Tab`, `Ctrl+C`, `Ctrl+V`, `Ctrl+L`, `Super`), joined-users indicator, unstable-tunnel badge, and automatic reconnect countdown for recoverable errors.
+- **Enterprise Workspace & Role-Based Navigation**: Neutral Minimal Slate theme (Dark & Light modes), persistent collapsible left sidebar + top utility bar with breadcrumbs, split-screen enterprise login, and clean role separation between System Admins and standard client users.
+- **Session Watermarking & Mandatory Recording**: Tamper-resistant dual-tone diagonal watermark overlay (`{username}`, `{connection}`, `{timestamp}`, `{protocol}`, classification label) on live sessions and audit playback, configurable org-wide by System Admins under `/settings/security`. Session recording (`${HISTORY_PATH}/${HISTORY_UUID}`) is enforced automatically on all connections and hidden from connection forms.
+- **Streamlined Connection Management**: Fast 3-step connection setup with visual protocol picker (SSH, RDP, VNC, Kubernetes, Telnet), smart defaults, clipboard DLP & read-only controls, templates, and bulk CSV/JSON import.
 - **Settings & Administration (`/settings`)**:
+  - **Security & Watermark** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, and compliance indicator toggle.
+  - **Branding & Theme** (`/settings/branding`, Admin): Custom logo, org identity, login banner, accent color presets (with WCAG-adaptive button contrast), and neutral/tinted surface palette.
   - **Preferences**: 15 display languages (official Guacamole translation bundles), IANA timezone selector, recent connections toggle & max count, default input method & OSK layout, default touch emulation mode, and password change.
-  - **Active Sessions** (`/sessions`): Auto-refreshing live view of open sessions with elapsed timers, Join (when connectable), and individual or bulk Disconnect.
-  - **History**: Searchable, sortable, paginated global connection history with **CSV export** and **Session Recording playback**.
-  - **Session Recording Player**: Full `Guacamole.SessionRecording` player over `StaticHTTPTunnel` with play/pause, timeline scrubber, and fullscreen.
-  - **Connections Management**: Full CRUD + Clone for connections (dynamic schema-driven forms for SSH, VNC, RDP, Telnet, Kubernetes + concurrency/load-balancing/guacd attributes), organizational & balancing connection groups, sharing profiles, and **Bulk Connection Import** (CSV / JSON with preview & duplicate handling).
-  - **Users & User Groups Management**: Full CRUD + Clone for users and user groups, schema-driven user/group attributes, group memberships (member users, member groups, parent groups), system permissions, and searchable connection/group/sharing-profile access trees.
+  - **Active Sessions** (`/sessions`): Auto-refreshing live view of open sessions with KPI summary, elapsed timers, Join (when connectable), and individual or bulk Disconnect.
+  - **History**: Searchable, sortable, paginated global connection history with **CSV export** and **Session Recording playback** (with `AUDIT PLAYBACK` watermark).
+  - **Users & User Groups Management**: Full CRUD + Clone for users and user groups, schema-driven user/group attributes, group memberships, system permissions, and searchable connection/group/sharing-profile access trees.
 
 ## Companion Rust Customization API (`api-server/`)
 
@@ -30,6 +33,7 @@ Non-Guacamole features (organization branding, shared connection templates, per-
 ### PostgreSQL Tables (auto-migrated on startup)
 
 - `guac_ui_branding` — singleton org branding, logo, accent color, theme mode (`dark` / `light` / `system`), surface tint, login notice, and footer.
+- `guac_ui_security_policy` — singleton org session watermark configuration, recording indicator setting, and mandatory recording policy.
 - `guac_ui_templates` — shared reusable connection templates (`JSONB` parameters & attributes).
 - `guac_ui_user_preferences` — per-user language, timezone, recent-connections cap, input method, OSK layout, and touch mode.
 - `guac_ui_recent_connections` — per-user recent connection history and display thumbnails (capped at 20 per user).
@@ -39,6 +43,8 @@ Non-Guacamole features (organization branding, shared connection templates, per-
 - `GET /custom-api/health` — health + database check (public)
 - `GET /custom-api/branding` — current organization branding (public, used on `/login`)
 - `PUT /custom-api/branding`, `DELETE /custom-api/branding` — update or reset branding (Guacamole `ADMINISTER` token required)
+- `GET /custom-api/security-policy` — current org watermark & security policy (authenticated)
+- `PUT /custom-api/security-policy`, `DELETE /custom-api/security-policy` — update or reset security policy (`ADMINISTER` token required)
 - `GET /custom-api/templates`, `GET /custom-api/templates/:id` — list/get shared templates (authenticated)
 - `POST /custom-api/templates`, `PUT /custom-api/templates/:id`, `DELETE /custom-api/templates/:id`, `POST /custom-api/templates/import` — manage templates (`ADMINISTER` or `CREATE_CONNECTION`)
 - `GET /custom-api/preferences`, `PUT /custom-api/preferences` — per-user synced preferences

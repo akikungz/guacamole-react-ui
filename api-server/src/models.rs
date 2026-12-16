@@ -277,6 +277,74 @@ impl UpsertRecentRequest {
     }
 }
 
+// ---- Security & Watermark Policy --------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityPolicyResponse {
+    pub watermark_enabled: bool,
+    pub watermark_text: String,
+    pub watermark_subtext: String,
+    pub watermark_opacity: i16,
+    pub watermark_density: String,
+    pub watermark_angle: i16,
+    pub watermark_font_size: String,
+    pub show_recording_indicator: bool,
+    pub enforce_recording: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSecurityPolicyRequest {
+    pub watermark_enabled: bool,
+    pub watermark_text: String,
+    #[serde(default)]
+    pub watermark_subtext: String,
+    pub watermark_opacity: i16,
+    pub watermark_density: String,
+    pub watermark_angle: i16,
+    pub watermark_font_size: String,
+    pub show_recording_indicator: bool,
+}
+
+impl UpdateSecurityPolicyRequest {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if self.watermark_text.trim().is_empty() || self.watermark_text.len() > 200 {
+            return Err(ApiError::BadRequest(
+                "watermarkText must be between 1 and 200 characters.".into(),
+            ));
+        }
+        if self.watermark_subtext.len() > 120 {
+            return Err(ApiError::BadRequest(
+                "watermarkSubtext must be 120 characters or fewer.".into(),
+            ));
+        }
+        if !(4..=45).contains(&self.watermark_opacity) {
+            return Err(ApiError::BadRequest(
+                "watermarkOpacity must be between 4 and 45.".into(),
+            ));
+        }
+        if !matches!(self.watermark_density.as_str(), "sparse" | "medium" | "dense") {
+            return Err(ApiError::BadRequest(
+                "watermarkDensity must be 'sparse', 'medium', or 'dense'.".into(),
+            ));
+        }
+        if !(-60..=60).contains(&self.watermark_angle) {
+            return Err(ApiError::BadRequest(
+                "watermarkAngle must be between -60 and 60.".into(),
+            ));
+        }
+        if !matches!(self.watermark_font_size.as_str(), "sm" | "md" | "lg") {
+            return Err(ApiError::BadRequest(
+                "watermarkFontSize must be 'sm', 'md', or 'lg'.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Helper to decode a JSONB column into a typed map safely.
 pub fn json_to_string_map(value: Value) -> HashMap<String, String> {
     serde_json::from_value(value).unwrap_or_default()
@@ -312,5 +380,32 @@ mod tests {
             surface_tint: "tinted".into(),
         };
         assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn validates_security_policy_bounds() {
+        let valid = UpdateSecurityPolicyRequest {
+            watermark_enabled: true,
+            watermark_text: "{username} · {connection}".into(),
+            watermark_subtext: "CONFIDENTIAL".into(),
+            watermark_opacity: 14,
+            watermark_density: "medium".into(),
+            watermark_angle: -28,
+            watermark_font_size: "md".into(),
+            show_recording_indicator: true,
+        };
+        assert!(valid.validate().is_ok());
+
+        let invalid_opacity = UpdateSecurityPolicyRequest {
+            watermark_opacity: 80,
+            ..valid.clone()
+        };
+        assert!(invalid_opacity.validate().is_err());
+
+        let invalid_density = UpdateSecurityPolicyRequest {
+            watermark_density: "ultra".into(),
+            ..valid
+        };
+        assert!(invalid_density.validate().is_err());
     }
 }

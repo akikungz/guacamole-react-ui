@@ -23,6 +23,7 @@ import {
   PowerIcon,
   RefreshIcon,
   ShareIcon,
+  ShieldIcon,
   SlidersIcon,
   TrashIcon,
   UploadIcon,
@@ -31,9 +32,11 @@ import {
 } from '../components/Icons'
 import { OnScreenKeyboard } from '../components/OnScreenKeyboard'
 import { ProtocolBadge } from '../components/ProtocolBadge'
+import { SessionWatermark } from '../components/SessionWatermark'
 import { TextInputBar } from '../components/TextInputBar'
 import { formatStatusCode } from '../guacamole/statusMessages'
 import { KEYSYMS, useGuacamoleClient, type TouchInputMode } from '../guacamole/useGuacamoleClient'
+import { useBranding } from '../lib/branding'
 import {
   ClientTypes,
   decodeClientId,
@@ -47,6 +50,7 @@ import {
   type OskLayoutId,
 } from '../lib/preferences'
 import { recordRecent } from '../lib/recentConnections'
+import { useSecurityPolicy } from '../lib/securityPolicy'
 
 type DrawerTab = 'session' | 'clipboard' | 'input' | 'files'
 
@@ -186,6 +190,8 @@ function ClientTile({
   onLogout: () => void
 }) {
   const initialPrefs = useMemo(() => getPreferences(), [])
+  const branding = useBranding()
+  const securityPolicy = useSecurityPolicy()
   const viewportRef = useRef<HTMLDivElement>(null)
   const displayHostRef = useRef<HTMLDivElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -241,8 +247,8 @@ function ClientTile({
   const protocol = metaQuery.data?.protocol
 
   useEffect(() => {
-    if (isFocused) document.title = `${displayName} · Guacamole`
-  }, [displayName, isFocused])
+    if (isFocused) document.title = `${displayName} · ${branding.appName || 'Guacamole'}`
+  }, [displayName, isFocused, branding.appName])
 
   // Record in local recent connections whenever metadata resolves.
   useEffect(() => {
@@ -362,9 +368,17 @@ function ClientTile({
         />
       </div>
 
+      {/* Organization Session Watermark (non-interactive, tamper-guarded) */}
+      <SessionWatermark
+        username={username}
+        connectionName={displayName}
+        protocol={protocol}
+        guard
+      />
+
       {/* Unobtrusive top floating control pill */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-2.5 px-3">
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink-900/85 px-2.5 py-1 text-xs text-ink-200 shadow-lg ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200 opacity-75 hover:opacity-100 focus-within:opacity-100">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink-900/90 px-2.5 py-1 text-xs text-ink-200 shadow-lg ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200 opacity-80 hover:opacity-100 focus-within:opacity-100">
           <span
             className={clsx(
               'h-2 w-2 rounded-full',
@@ -378,6 +392,15 @@ function ClientTile({
             )}
           />
           <span className="max-w-44 truncate font-medium text-ink-100">{displayName}</span>
+          {guac.phase === 'connected' && securityPolicy.showRecordingIndicator && (
+            <span
+              title="This session is recorded and audited per organization security policy."
+              className="inline-flex items-center gap-1 rounded-full bg-danger-900/90 px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold tracking-wider text-danger-400 ring-1 ring-danger-500/35"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-danger-400 animate-pulse" />
+              REC
+            </span>
+          )}
           {guac.unstable && (
             <span className="rounded-full bg-warn-900/90 px-2 py-0.5 text-[0.65rem] font-medium text-warn-400">
               Unstable
@@ -534,6 +557,28 @@ function ClientTile({
             <div role="tabpanel" className="flex-1 overflow-y-auto p-4 space-y-5 select-text">
               {activeTab === 'session' && (
                 <>
+                  {/* Session Security & Audit Status (transparent for client users) */}
+                  <section className="rounded-lg bg-ink-950/75 p-3 border hairline space-y-2">
+                    <div className="flex items-center justify-between text-[0.6875rem]">
+                      <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider text-ink-400">
+                        <ShieldIcon className="w-3.5 h-3.5 text-avocado-400" />
+                        Session Governance
+                      </span>
+                      <span className="font-mono text-ink-300">{username}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
+                      <span className="inline-flex items-center gap-1 rounded bg-danger-900/70 px-2 py-0.5 text-danger-400 ring-1 ring-danger-500/25">
+                        <span className="h-1.5 w-1.5 rounded-full bg-danger-400" />
+                        Recording active
+                      </span>
+                      {securityPolicy.watermarkEnabled && (
+                        <span className="inline-flex items-center gap-1 rounded bg-avocado-500/12 px-2 py-0.5 text-avocado-300 ring-1 ring-avocado-500/25">
+                          Watermark protected
+                        </span>
+                      )}
+                    </div>
+                  </section>
+
                   <section className="space-y-2.5">
                     <h3 className="eyebrow">Display</h3>
                     <div className="rounded-xl bg-ink-950/70 p-3 ring-1 ring-white/7 space-y-3">

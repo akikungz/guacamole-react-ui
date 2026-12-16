@@ -6,6 +6,7 @@ import {
   updateTemplate,
   type ConnectionTemplate,
 } from '../lib/connectionTemplates'
+import { filterSchemaForms, stripRecordingParams } from '../lib/connectionPolicy'
 import { protocolLabel } from '../lib/format'
 import { AlertTriangleIcon, XIcon } from './Icons'
 import { SchemaForm } from './SchemaForm'
@@ -39,10 +40,7 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
-    const cleanParams: Record<string, string> = {}
-    for (const [k, v] of Object.entries(parameters)) {
-      if (v !== '' && v != null) cleanParams[k] = v
-    }
+    const cleanParams = stripRecordingParams(parameters)
     setSaving(true)
     setError(null)
     try {
@@ -151,7 +149,7 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
             <div className="space-y-3">
               <div className="eyebrow">{protocolLabel(protocol)} default parameters</div>
               <SchemaForm
-                forms={activeProto.connectionForms}
+                forms={filterSchemaForms(activeProto.connectionForms)}
                 namespace={`PROTOCOL_${protocol.toUpperCase()}`}
                 values={parameters}
                 collapsible

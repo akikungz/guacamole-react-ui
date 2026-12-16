@@ -5,6 +5,7 @@ import { getConnectionTree, patchConnections } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import type { Connection, ConnectionGroup, PatchOperation } from '../api/types'
 import { AppShell } from '../components/AppShell'
+import { enforceDefaultRecording } from '../lib/connectionPolicy'
 import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, UploadIcon } from '../components/Icons'
 import { ProtocolBadge } from '../components/ProtocolBadge'
 
@@ -209,7 +210,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: row.parameters,
+              parameters: enforceDefaultRecording(row.parameters),
               attributes: row.attributes,
             },
           })
@@ -221,7 +222,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: row.parameters,
+              parameters: enforceDefaultRecording(row.parameters),
               attributes: row.attributes,
             },
           })

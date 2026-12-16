@@ -4,14 +4,14 @@
 CREATE TABLE IF NOT EXISTS guac_ui_branding (
     id            SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     app_name      TEXT         NOT NULL DEFAULT 'Guacamole',
-    tagline       TEXT         NOT NULL DEFAULT 'Remote Desktop Gateway',
+    tagline       TEXT         NOT NULL DEFAULT 'Enterprise Remote Access Gateway',
     login_message TEXT         NOT NULL DEFAULT '',
     footer_text   TEXT         NOT NULL DEFAULT '',
     logo_url      TEXT         NOT NULL DEFAULT '',
-    accent_color  VARCHAR(7)   NOT NULL DEFAULT '#7fc24b',
+    accent_color  VARCHAR(7)   NOT NULL DEFAULT '#3b82f6',
     theme_mode    VARCHAR(16)  NOT NULL DEFAULT 'dark'
                   CHECK (theme_mode IN ('dark', 'light', 'system')),
-    surface_tint  VARCHAR(16)  NOT NULL DEFAULT 'tinted'
+    surface_tint  VARCHAR(16)  NOT NULL DEFAULT 'neutral'
                   CHECK (surface_tint IN ('tinted', 'neutral')),
     updated_by    TEXT,
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
@@ -70,3 +70,26 @@ CREATE TABLE IF NOT EXISTS guac_ui_recent_connections (
 
 CREATE INDEX IF NOT EXISTS idx_guac_ui_recent_user_used
     ON guac_ui_recent_connections (username, last_used DESC);
+
+CREATE TABLE IF NOT EXISTS guac_ui_security_policy (
+    id                       SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    watermark_enabled        BOOLEAN      NOT NULL DEFAULT TRUE,
+    watermark_text           TEXT         NOT NULL DEFAULT '{username} · {connection} · {timestamp}',
+    watermark_subtext        TEXT         NOT NULL DEFAULT 'CONFIDENTIAL',
+    watermark_opacity        SMALLINT     NOT NULL DEFAULT 14
+                             CHECK (watermark_opacity BETWEEN 4 AND 45),
+    watermark_density        VARCHAR(16)  NOT NULL DEFAULT 'medium'
+                             CHECK (watermark_density IN ('sparse', 'medium', 'dense')),
+    watermark_angle          SMALLINT     NOT NULL DEFAULT -28
+                             CHECK (watermark_angle BETWEEN -60 AND 60),
+    watermark_font_size      VARCHAR(16)  NOT NULL DEFAULT 'md'
+                             CHECK (watermark_font_size IN ('sm', 'md', 'lg')),
+    show_recording_indicator BOOLEAN      NOT NULL DEFAULT TRUE,
+    enforce_recording        BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_by               TEXT,
+    updated_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO guac_ui_security_policy (id)
+VALUES (1)
+ON CONFLICT (id) DO NOTHING;

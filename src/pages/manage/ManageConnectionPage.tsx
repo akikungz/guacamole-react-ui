@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import clsx from 'clsx'
 import {
   createConnection,
   deleteConnection,
   getConnection,
-  getConnectionAttributes,
   getConnectionHistory,
   getConnectionParameters,
   getConnectionTree,
@@ -17,24 +17,46 @@ import { AppShell } from '../../components/AppShell'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
+  ChevronRightIcon,
   CopyIcon,
+  EyeIcon,
+  EyeOffIcon,
   FilmIcon,
   LayersIcon,
   PlusIcon,
   ShareIcon,
+  ShieldIcon,
   TrashIcon,
 } from '../../components/Icons'
+import { ProtocolIcon } from '../../components/ProtocolBadge'
 import { SaveAsTemplateModal } from '../../components/SaveAsTemplateModal'
 import { SchemaForm } from '../../components/SchemaForm'
 import { flattenGroupOptions } from '../../lib/adminHelpers'
+import { useBranding } from '../../lib/branding'
+import {
+  enforceDefaultRecording,
+  ESSENTIAL_FIELD_KEYS,
+  filterSchemaForms,
+  PROTOCOL_DEFAULT_PARAMS,
+  stripRecordingParams,
+} from '../../lib/connectionPolicy'
 import { getTemplateById } from '../../lib/connectionTemplates'
 import { formatDateTime, formatDuration, protocolLabel } from '../../lib/format'
+
+const DEFAULT_PORTS: Record<string, string> = {
+  ssh: '22',
+  rdp: '3389',
+  vnc: '5900',
+  telnet: '23',
+  kubernetes: '443',
+}
 
 export function ManageConnectionPage() {
   const { dataSource = '', id } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const branding = useBranding()
 
   const isNew = !id || id === 'new'
   const cloneId = isNew ? searchParams.get('clone') : null
@@ -47,15 +69,22 @@ export function ManageConnectionPage() {
     [templateId],
   )
 
+  const initialProto = initialTemplate?.protocol ?? 'ssh'
+
   const [name, setName] = useState(() => (initialTemplate ? `${initialTemplate.name} 1` : ''))
   const [parentIdentifier, setParentIdentifier] = useState(defaultParent)
-  const [protocol, setProtocol] = useState(() => initialTemplate?.protocol ?? 'ssh')
-  const [parameters, setParameters] = useState<Record<string, string>>(
-    () => ({ ...(initialTemplate?.parameters ?? {}) }),
-  )
+  const [protocol, setProtocol] = useState(initialProto)
+  const [parameters, setParameters] = useState<Record<string, string>>(() => ({
+    ...(isNew && !cloneId ? (PROTOCOL_DEFAULT_PARAMS[initialProto] ?? {}) : {}),
+    ...(initialTemplate?.parameters ?? {}),
+  }))
   const [attributes, setAttributes] = useState<Record<string, string | null>>(
     () => ({ ...(initialTemplate?.attributes ?? {}) }),
   )
+  const [sshAuthMode, setSshAuthMode] = useState<'password' | 'key'>(() =>
+    initialTemplate?.parameters?.['private-key'] ? 'key' : 'password',
+  )
+  const [showPassword, setShowPassword] = useState(false)
   const [hydratedKey, setHydratedKey] = useState<string | null>(null)
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -66,12 +95,6 @@ export function ManageConnectionPage() {
   const protocolsQuery = useQuery({
     queryKey: ['schema-protocols', dataSource],
     queryFn: () => getProtocols(dataSource),
-    staleTime: 60_000,
-  })
-
-  const attrsQuery = useQuery({
-    queryKey: ['schema-connection-attrs', dataSource],
-    queryFn: () => getConnectionAttributes(dataSource),
     staleTime: 60_000,
   })
 
@@ -86,7 +109,7 @@ export function ManageConnectionPage() {
       if (!sourceId) return null
       const [conn, params] = await Promise.all([
         getConnection(dataSource, sourceId),
-        getConnectionParameters(dataSource, sourceId).catch(() => ({})),
+        getConnectionParameters(dataSource, sourceId).catch((): Record<string, string> => ({})),
       ])
       return { conn, params }
     },
@@ -107,23 +130,39 @@ export function ManageConnectionPage() {
     setProtocol(connQuery.data.conn.protocol)
     setParameters(connQuery.data.params)
     setAttributes(connQuery.data.conn.attributes ?? {})
+    if (connQuery.data.params['private-key']) setSshAuthMode('key')
   }
 
   useEffect(() => {
-    document.title = `${isNew ? 'New connection' : name || 'Edit connection'} · Guacamole`
-  }, [isNew, name])
+    document.title = `${isNew ? 'New Connection' : name || 'Edit Connection'} · ${branding.appName || 'Guacamole'}`
+  }, [isNew, name, branding.appName])
 
   const groupOptions = useMemo(
-    () => (treeQuery.data ? flattenGroupOptions(treeQuery.data) : [{ id: 'ROOT', label: 'ROOT (Top level)' }]),
+    () => (treeQuery.data ? flattenGroupOptions(treeQuery.data) : [{ id: 'ROOT', label: 'Top level (ROOT)' }]),
     [treeQuery.data],
   )
 
-  const protocols = protocolsQuery.data ?? {}
+  const protocols = useMemo(() => protocolsQuery.data ?? {}, [protocolsQuery.data])
   const activeProtocolInfo = protocols[protocol]
-  const protocolKeys = Object.keys(protocols).sort()
+  const protocolKeys = useMemo(() => {
+    const keys = Object.keys(protocols)
+    const preferred = ['ssh', 'rdp', 'vnc', 'kubernetes', 'telnet']
+    if (keys.length === 0) return preferred
+    return [
+      ...preferred.filter((p) => keys.includes(p)),
+      ...keys.filter((p) => !preferred.includes(p)).sort(),
+    ]
+  }, [protocols])
+
+  // Optional advanced schema forms (strictly excluding recording, typescript, WoL, and already-shown basic fields).
+  const advancedForms = useMemo(() => {
+    if (!activeProtocolInfo) return []
+    return filterSchemaForms(activeProtocolInfo.connectionForms, {
+      excludeKeys: ESSENTIAL_FIELD_KEYS[protocol],
+    })
+  }, [activeProtocolInfo, protocol])
 
   const treeData = treeQuery.data
-  // Find sharing profiles belonging to this connection from the tree.
   const sharingProfiles = useMemo(() => {
     if (isNew || !id || !treeData) return []
     const found: NonNullable<typeof treeData.childConnections>[number]['sharingProfiles'] = []
@@ -137,6 +176,33 @@ export function ManageConnectionPage() {
     return found
   }, [isNew, id, treeData])
 
+  const setParam = (key: string, value: string | null) => {
+    setParameters((prev) => {
+      const next = { ...prev }
+      if (value === null || value === '') delete next[key]
+      else next[key] = value
+      return next
+    })
+  }
+
+  const handleProtocolChange = (nextProto: string) => {
+    const prevDefaultPort = DEFAULT_PORTS[protocol]
+    setProtocol(nextProto)
+    setParameters((prev) => {
+      const next = { ...prev }
+      // Update port automatically if it was empty or still the previous protocol's default port.
+      if (!next.port || next.port === prevDefaultPort) {
+        if (DEFAULT_PORTS[nextProto]) next.port = DEFAULT_PORTS[nextProto]
+      }
+      if (isNew) {
+        for (const [k, v] of Object.entries(PROTOCOL_DEFAULT_PARAMS[nextProto] ?? {})) {
+          if (k !== 'port' && next[k] === undefined) next[k] = v
+        }
+      }
+      return next
+    })
+  }
+
   const backHref = `/settings/${encodeURIComponent(dataSource)}/connections`
 
   const handleSubmit = async (e: FormEvent) => {
@@ -145,19 +211,27 @@ export function ManageConnectionPage() {
       setError('Connection name is required.')
       return
     }
+    if (!parameters.hostname?.trim()) {
+      setError('Hostname or IP address is required.')
+      return
+    }
+
     setSaving(true)
     setError(null)
     try {
-      const cleanParams: Record<string, string> = {}
-      for (const [k, v] of Object.entries(parameters)) {
-        if (v !== '' && v != null) cleanParams[k] = v
+      const mergedParams: Record<string, string | null | undefined> = { ...parameters }
+      if (!mergedParams.port && DEFAULT_PORTS[protocol]) {
+        mergedParams.port = DEFAULT_PORTS[protocol]
       }
+      // Enforce mandatory session recording automatically (never exposed in UI).
+      const finalParams = enforceDefaultRecording(mergedParams)
+
       if (isNew) {
         await createConnection(dataSource, {
           name: name.trim(),
           parentIdentifier,
           protocol,
-          parameters: cleanParams,
+          parameters: finalParams,
           attributes,
         })
       } else {
@@ -166,7 +240,7 @@ export function ManageConnectionPage() {
           name: name.trim(),
           parentIdentifier,
           protocol,
-          parameters: cleanParams,
+          parameters: finalParams,
           attributes,
         })
       }
@@ -197,15 +271,18 @@ export function ManageConnectionPage() {
   }
 
   const ds = encodeURIComponent(dataSource)
+  const clipboardDisabled =
+    parameters['disable-copy'] === 'true' && parameters['disable-paste'] === 'true'
 
   return (
     <AppShell>
-      <div className="space-y-6 animate-[fade-in_200ms_ease-out]">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-4xl space-y-6 animate-[fade-in_180ms_ease-out]">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b hairline pb-4">
           <div className="flex items-center gap-3">
             <Link
               to={backHref}
-              className="rounded-xl bg-ink-850 p-2 text-ink-300 ring-1 ring-white/8 hover:bg-ink-800 hover:text-ink-50"
+              className="rounded-lg bg-ink-850 p-2 text-ink-300 border hairline hover:bg-ink-800 hover:text-ink-50"
               aria-label="Back to connections"
             >
               <ArrowLeftIcon className="w-4 h-4" />
@@ -214,13 +291,15 @@ export function ManageConnectionPage() {
               <h1 className="text-xl font-semibold tracking-tight text-ink-50">
                 {isNew
                   ? cloneId
-                    ? 'Clone connection'
+                    ? 'Clone Connection'
                     : initialTemplate
                       ? `New from template: ${initialTemplate.name}`
-                      : 'New connection'
-                  : `Edit ${name || 'connection'}`}
+                      : 'New Connection'
+                  : `Edit ${name || 'Connection'}`}
               </h1>
-              <p className="text-xs text-ink-400 font-mono">{dataSource}</p>
+              <p className="text-xs text-ink-400">
+                Quick enterprise setup — only essential target details are required.
+              </p>
             </div>
           </div>
 
@@ -229,7 +308,7 @@ export function ManageConnectionPage() {
               id="save-as-template-btn"
               type="button"
               onClick={() => setSaveTemplateOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-ink-800"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/30 hover:bg-ink-800"
             >
               <LayersIcon className="w-3.5 h-3.5" />
               Save as template
@@ -238,74 +317,107 @@ export function ManageConnectionPage() {
               <>
                 <Link
                   to={`/manage/${ds}/connections/new?clone=${encodeURIComponent(id)}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-800"
                 >
                   <CopyIcon className="w-3.5 h-3.5" />
                   Clone
                 </Link>
-              {!confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-danger-900/70 px-3 py-2 text-xs font-medium text-danger-400 ring-1 ring-danger-500/30 hover:bg-danger-900"
-                >
-                  <TrashIcon className="w-3.5 h-3.5" />
-                  Delete
-                </button>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 rounded-xl bg-danger-900/90 px-2.5 py-1.5 ring-1 ring-danger-500/40">
-                  <span className="text-xs text-danger-400">Delete permanently?</span>
+                {!confirmDelete ? (
                   <button
                     type="button"
-                    disabled={deleting}
-                    onClick={() => void handleDelete()}
-                    className="rounded-lg bg-danger-500 px-2.5 py-1 text-xs font-semibold text-ink-950"
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-danger-900/70 px-3 py-1.5 text-xs font-medium text-danger-400 ring-1 ring-danger-500/30 hover:bg-danger-900"
                   >
-                    {deleting ? 'Deleting…' : 'Confirm'}
+                    <TrashIcon className="w-3.5 h-3.5" />
+                    Delete
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-lg px-2 py-1 text-xs text-ink-300 hover:text-ink-100"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg bg-danger-900/90 px-2.5 py-1 ring-1 ring-danger-500/40">
+                    <span className="text-xs text-danger-400">Delete permanently?</span>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => void handleDelete()}
+                      className="rounded bg-danger-500 px-2 py-0.5 text-xs font-semibold text-white"
+                    >
+                      {deleting ? 'Deleting…' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="rounded px-2 py-0.5 text-xs text-ink-300 hover:text-ink-100"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Core details */}
-          <section className="surface p-5 ring-1 ring-white/7 space-y-4">
-            <h2 className="eyebrow">General</h2>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {/* 1. Protocol & Identity */}
+          <section className="surface p-5 space-y-5">
+            <div className="space-y-2.5">
+              <div className="eyebrow">1. Protocol</div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {protocolKeys.map((p) => {
+                  const selected = protocol === p
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => handleProtocolChange(p)}
+                      className={clsx(
+                        'flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors border',
+                        selected
+                          ? 'bg-avocado-500/12 border-avocado-500/50 text-ink-50'
+                          : 'bg-ink-900/50 hairline text-ink-300 hover:bg-ink-800 hover:text-ink-100',
+                      )}
+                    >
+                      <ProtocolIcon
+                        protocol={p}
+                        className={clsx('w-4 h-4 shrink-0', selected ? 'text-avocado-400' : 'text-ink-400')}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{protocolLabel(p)}</div>
+                        <div className="font-mono text-[0.625rem] text-ink-500">
+                          :{DEFAULT_PORTS[p] ?? '—'}
+                        </div>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t hairline pt-4">
               <div>
                 <label htmlFor="conn-name" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  Name
+                  Connection name <span className="text-danger-400">*</span>
                 </label>
                 <input
                   id="conn-name"
                   type="text"
                   required
+                  autoFocus={isNew}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Production Bastion"
-                  className="field py-2 text-sm"
+                  placeholder="e.g. Prod API Server 01"
+                  className="field"
                 />
               </div>
 
               <div>
                 <label htmlFor="conn-parent" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  Location (Group)
+                  Folder / Group
                 </label>
                 <select
                   id="conn-parent"
                   value={parentIdentifier}
                   onChange={(e) => setParentIdentifier(e.target.value)}
-                  className="field py-2 text-sm"
+                  className="field"
                 >
                   {groupOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -314,66 +426,394 @@ export function ManageConnectionPage() {
                   ))}
                 </select>
               </div>
-
-              <div>
-                <label htmlFor="conn-protocol" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  Protocol
-                </label>
-                <select
-                  id="conn-protocol"
-                  value={protocol}
-                  onChange={(e) => setProtocol(e.target.value)}
-                  className="field py-2 text-sm"
-                >
-                  {(protocolKeys.length ? protocolKeys : ['ssh', 'vnc', 'rdp', 'telnet', 'kubernetes']).map((p) => (
-                    <option key={p} value={p}>
-                      {protocolLabel(p)}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
           </section>
 
-          {/* Connection attributes (concurrency, load balancing, guacd proxy) */}
-          {attrsQuery.data && attrsQuery.data.length > 0 && (
-            <section className="surface p-5 ring-1 ring-white/7 space-y-4">
-              <h2 className="eyebrow">Attributes</h2>
-              <SchemaForm
-                forms={attrsQuery.data}
-                namespace="CONNECTION_ATTRIBUTES"
-                values={attributes}
-                onChange={(k, v) => setAttributes((prev) => ({ ...prev, [k]: v }))}
-              />
-            </section>
-          )}
+          {/* 2. Target & Credentials (Streamlined per protocol) */}
+          <section className="surface p-5 space-y-4">
+            <div className="eyebrow">2. Target &amp; Credentials</div>
 
-          {/* Protocol parameters */}
-          {activeProtocolInfo && (
-            <section className="surface p-5 ring-1 ring-white/7 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="eyebrow">{protocolLabel(protocol)} parameters</h2>
-                <span className="text-xs text-ink-500">Click any section to expand or collapse</span>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+              <div className="sm:col-span-9">
+                <label htmlFor="param-hostname" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  Hostname / IP address <span className="text-danger-400">*</span>
+                </label>
+                <input
+                  id="param-hostname"
+                  type="text"
+                  required
+                  value={parameters.hostname ?? ''}
+                  onChange={(e) => setParam('hostname', e.target.value)}
+                  placeholder="10.0.1.25 or server.internal"
+                  className="field font-mono"
+                />
               </div>
-              <SchemaForm
-                forms={activeProtocolInfo.connectionForms}
-                namespace={`PROTOCOL_${protocol.toUpperCase()}`}
-                values={parameters}
-                collapsible
-                onChange={(k, v) =>
-                  setParameters((prev) => {
-                    const next = { ...prev }
-                    if (v === null || v === '') delete next[k]
-                    else next[k] = v
-                    return next
-                  })
-                }
-              />
-            </section>
+              <div className="sm:col-span-3">
+                <label htmlFor="param-port" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  Port
+                </label>
+                <input
+                  id="param-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={parameters.port ?? ''}
+                  onChange={(e) => setParam('port', e.target.value)}
+                  placeholder={DEFAULT_PORTS[protocol] ?? ''}
+                  className="field font-mono"
+                />
+              </div>
+            </div>
+
+            {/* SSH credentials */}
+            {protocol === 'ssh' && (
+              <div className="space-y-4 pt-1">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Username
+                    </label>
+                    <input
+                      id="param-username"
+                      type="text"
+                      value={parameters.username ?? ''}
+                      onChange={(e) => setParam('username', e.target.value)}
+                      placeholder="Leave blank to prompt at login"
+                      className="field"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-xs font-medium text-ink-300 mb-1.5">Authentication method</div>
+                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                      <button
+                        type="button"
+                        onClick={() => setSshAuthMode('password')}
+                        className={clsx(
+                          'rounded-md py-1.5 text-xs font-medium transition-colors',
+                          sshAuthMode === 'password'
+                            ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                            : 'text-ink-400 hover:text-ink-200',
+                        )}
+                      >
+                        Password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSshAuthMode('key')}
+                        className={clsx(
+                          'rounded-md py-1.5 text-xs font-medium transition-colors',
+                          sshAuthMode === 'key'
+                            ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                            : 'text-ink-400 hover:text-ink-200',
+                        )}
+                      >
+                        SSH Private Key
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {sshAuthMode === 'password' ? (
+                  <PasswordField
+                    id="param-password"
+                    label="Password"
+                    value={parameters.password ?? ''}
+                    placeholder="Leave blank to prompt at login"
+                    shown={showPassword}
+                    onToggle={() => setShowPassword((s) => !s)}
+                    onChange={(v) => setParam('password', v)}
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label htmlFor="param-private-key" className="block text-xs font-medium text-ink-300 mb-1.5">
+                        Private key (OpenSSH / PEM)
+                      </label>
+                      <textarea
+                        id="param-private-key"
+                        rows={4}
+                        value={parameters['private-key'] ?? ''}
+                        onChange={(e) => setParam('private-key', e.target.value)}
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                        className="field font-mono text-xs resize-y"
+                      />
+                    </div>
+                    <PasswordField
+                      id="param-passphrase"
+                      label="Key passphrase (optional)"
+                      value={parameters.passphrase ?? ''}
+                      placeholder="Only if key is encrypted"
+                      shown={showPassword}
+                      onToggle={() => setShowPassword((s) => !s)}
+                      onChange={(v) => setParam('passphrase', v)}
+                    />
+                  </div>
+                )}
+
+                <label className="inline-flex items-center gap-2.5 text-xs text-ink-200 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={parameters['enable-sftp'] === 'true'}
+                    onChange={(e) => setParam('enable-sftp', e.target.checked ? 'true' : null)}
+                    className="h-4 w-4 rounded accent-avocado-500"
+                  />
+                  <span>Enable SFTP file browser &amp; drag-and-drop transfer</span>
+                </label>
+              </div>
+            )}
+
+            {/* RDP credentials */}
+            {protocol === 'rdp' && (
+              <div className="space-y-4 pt-1">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Username
+                    </label>
+                    <input
+                      id="param-username"
+                      type="text"
+                      value={parameters.username ?? ''}
+                      onChange={(e) => setParam('username', e.target.value)}
+                      placeholder="Administrator"
+                      className="field"
+                    />
+                  </div>
+                  <PasswordField
+                    id="param-password"
+                    label="Password"
+                    value={parameters.password ?? ''}
+                    placeholder="Leave blank to prompt"
+                    shown={showPassword}
+                    onToggle={() => setShowPassword((s) => !s)}
+                    onChange={(v) => setParam('password', v)}
+                  />
+                  <div>
+                    <label htmlFor="param-domain" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Domain (optional)
+                    </label>
+                    <input
+                      id="param-domain"
+                      type="text"
+                      value={parameters.domain ?? ''}
+                      onChange={(e) => setParam('domain', e.target.value)}
+                      placeholder="CORP"
+                      className="field"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-end">
+                  <div>
+                    <label htmlFor="param-security" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Security mode
+                    </label>
+                    <select
+                      id="param-security"
+                      value={parameters.security ?? ''}
+                      onChange={(e) => setParam('security', e.target.value || null)}
+                      className="field"
+                    >
+                      <option value="">Any (Recommended)</option>
+                      <option value="nla">NLA (Network Level Authentication)</option>
+                      <option value="tls">TLS encryption</option>
+                      <option value="rdp">Standard RDP encryption</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2.5 rounded-lg bg-ink-950/60 px-3 py-2 border hairline text-xs text-ink-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={parameters['ignore-cert'] === 'true'}
+                      onChange={(e) => setParam('ignore-cert', e.target.checked ? 'true' : null)}
+                      className="h-4 w-4 rounded accent-avocado-500"
+                    />
+                    <span>Ignore self-signed server certificate</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* VNC / Telnet credentials */}
+            {(protocol === 'vnc' || protocol === 'telnet') && (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-1">
+                <div>
+                  <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
+                    Username {protocol === 'vnc' ? '(optional)' : ''}
+                  </label>
+                  <input
+                    id="param-username"
+                    type="text"
+                    value={parameters.username ?? ''}
+                    onChange={(e) => setParam('username', e.target.value)}
+                    placeholder="Leave blank if not required"
+                    className="field"
+                  />
+                </div>
+                <PasswordField
+                  id="param-password"
+                  label="Password"
+                  value={parameters.password ?? ''}
+                  placeholder="Leave blank to prompt at login"
+                  shown={showPassword}
+                  onToggle={() => setShowPassword((s) => !s)}
+                  onChange={(v) => setParam('password', v)}
+                />
+              </div>
+            )}
+
+            {/* Kubernetes target */}
+            {protocol === 'kubernetes' && (
+              <div className="space-y-4 pt-1">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="param-namespace" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Namespace
+                    </label>
+                    <input
+                      id="param-namespace"
+                      type="text"
+                      value={parameters.namespace ?? ''}
+                      onChange={(e) => setParam('namespace', e.target.value)}
+                      placeholder="default"
+                      className="field font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="param-pod" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Pod name
+                    </label>
+                    <input
+                      id="param-pod"
+                      type="text"
+                      value={parameters.pod ?? ''}
+                      onChange={(e) => setParam('pod', e.target.value)}
+                      placeholder="app-0"
+                      className="field font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="param-container" className="block text-xs font-medium text-ink-300 mb-1.5">
+                      Container (optional)
+                    </label>
+                    <input
+                      id="param-container"
+                      type="text"
+                      value={parameters.container ?? ''}
+                      onChange={(e) => setParam('container', e.target.value)}
+                      placeholder="main"
+                      className="field font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-4">
+                  <label className="inline-flex items-center gap-2 text-xs text-ink-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={parameters['use-ssl'] === 'true'}
+                      onChange={(e) => setParam('use-ssl', e.target.checked ? 'true' : null)}
+                      className="h-4 w-4 rounded accent-avocado-500"
+                    />
+                    <span>Use SSL / TLS</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs text-ink-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={parameters['ignore-cert'] === 'true'}
+                      onChange={(e) => setParam('ignore-cert', e.target.checked ? 'true' : null)}
+                      className="h-4 w-4 rounded accent-avocado-500"
+                    />
+                    <span>Ignore self-signed certificate</span>
+                  </label>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 3. Access Controls & DLP */}
+          <section className="surface p-5 space-y-4">
+            <div className="eyebrow">3. Access Controls</div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="flex items-center gap-2.5 rounded-lg bg-ink-950/60 px-3 py-2.5 border hairline text-xs text-ink-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={parameters['read-only'] === 'true'}
+                  onChange={(e) => setParam('read-only', e.target.checked ? 'true' : null)}
+                  className="h-4 w-4 rounded accent-avocado-500"
+                />
+                <span>Read-only session</span>
+              </label>
+
+              {protocol !== 'kubernetes' && (
+                <label className="flex items-center gap-2.5 rounded-lg bg-ink-950/60 px-3 py-2.5 border hairline text-xs text-ink-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clipboardDisabled}
+                    onChange={(e) => {
+                      const val = e.target.checked ? 'true' : null
+                      setParam('disable-copy', val)
+                      setParam('disable-paste', val)
+                    }}
+                    className="h-4 w-4 rounded accent-avocado-500"
+                  />
+                  <span>Block clipboard copy/paste</span>
+                </label>
+              )}
+
+              <div>
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="Max concurrent connections"
+                  value={attributes['max-connections'] ?? ''}
+                  onChange={(e) =>
+                    setAttributes((prev) => ({
+                      ...prev,
+                      'max-connections': e.target.value || null,
+                    }))
+                  }
+                  placeholder="Max concurrent users (unlimited)"
+                  className="field py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Mandatory recording compliance notice (informational — not configurable) */}
+            <div className="flex items-center gap-2.5 rounded-lg bg-ink-900/70 px-3.5 py-2.5 text-xs text-ink-400 border hairline">
+              <ShieldIcon className="w-4 h-4 shrink-0 text-avocado-400" />
+              <span>
+                <strong className="font-medium text-ink-200">Automatic Session Recording &amp; Watermark:</strong>{' '}
+                Enabled automatically by organization security policy.
+              </span>
+            </div>
+          </section>
+
+          {/* Optional Advanced Parameters (collapsed by default; recording/WoL/clutter hidden) */}
+          {advancedForms.length > 0 && (
+            <details className="surface overflow-hidden group">
+              <summary className="cursor-pointer select-none flex items-center justify-between px-5 py-3.5 text-xs font-semibold text-ink-300 hover:bg-ink-800/50 hover:text-ink-100 transition-colors">
+                <span className="inline-flex items-center gap-2">
+                  <ChevronRightIcon className="w-3.5 h-3.5 text-ink-400 transition-transform group-open:rotate-90" />
+                  Advanced {protocolLabel(protocol)} options (optional)
+                </span>
+                <span className="text-[0.6875rem] font-normal text-ink-500">
+                  SFTP paths, drive redirection, display tuning
+                </span>
+              </summary>
+              <div className="border-t hairline p-5">
+                <SchemaForm
+                  forms={advancedForms}
+                  namespace={`PROTOCOL_${protocol.toUpperCase()}`}
+                  values={parameters}
+                  collapsible
+                  onChange={setParam}
+                />
+              </div>
+            </details>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 rounded-xl bg-danger-900/70 px-4 py-3 text-sm text-danger-400 ring-1 ring-danger-500/30">
+            <div className="flex items-center gap-2 rounded-lg bg-danger-900/70 px-4 py-3 text-xs text-danger-400 ring-1 ring-danger-500/30">
               <AlertTriangleIcon className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -382,7 +822,7 @@ export function ManageConnectionPage() {
           <div className="flex items-center justify-end gap-2">
             <Link
               to={backHref}
-              className="rounded-xl px-4 py-2 text-xs font-medium text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+              className="rounded-lg px-4 py-2 text-xs font-medium text-ink-300 hover:bg-ink-800 hover:text-ink-100"
             >
               Cancel
             </Link>
@@ -390,7 +830,7 @@ export function ManageConnectionPage() {
               id="save-connection-btn"
               type="submit"
               disabled={saving}
-              className="rounded-xl bg-avocado-500 px-5 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
+              className="rounded-lg bg-avocado-500 px-5 py-2 text-xs font-semibold hover:bg-avocado-400 disabled:opacity-50"
             >
               {saving ? 'Saving…' : isNew ? 'Create connection' : 'Save changes'}
             </button>
@@ -399,13 +839,13 @@ export function ManageConnectionPage() {
 
         {/* Sharing profiles & History (existing connections only) */}
         {!isNew && id && (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section className="surface p-5 ring-1 ring-white/7 space-y-3">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <section className="surface p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="eyebrow">Sharing profiles</h2>
+                <h2 className="eyebrow">Sharing Profiles</h2>
                 <Link
                   to={`/manage/${ds}/sharingProfiles/new?parent=${encodeURIComponent(id)}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-ink-800 px-2.5 py-1 text-xs font-medium text-avocado-300 hover:bg-ink-700"
+                  className="inline-flex items-center gap-1 rounded-md bg-ink-800 px-2.5 py-1 text-xs font-medium text-avocado-300 hover:bg-ink-700"
                 >
                   <PlusIcon className="w-3.5 h-3.5" />
                   New profile
@@ -413,10 +853,10 @@ export function ManageConnectionPage() {
               </div>
               {sharingProfiles.length === 0 ? (
                 <p className="text-xs text-ink-500 py-2">
-                  No sharing profiles configured. Create one to allow users to generate share links for active sessions.
+                  No sharing profiles configured. Create one to allow temporary session sharing links.
                 </p>
               ) : (
-                <div className="divide-y hairline rounded-xl bg-ink-950/60 ring-1 ring-white/7">
+                <div className="divide-y hairline rounded-lg bg-ink-950/60 border hairline">
                   {sharingProfiles.map((sp) => (
                     <Link
                       key={sp.identifier}
@@ -434,14 +874,14 @@ export function ManageConnectionPage() {
               )}
             </section>
 
-            <section className="surface p-5 ring-1 ring-white/7 space-y-3">
-              <h2 className="eyebrow">Recent connection history</h2>
+            <section className="surface p-5 space-y-3">
+              <h2 className="eyebrow">Recent Session History</h2>
               {historyQuery.isLoading ? (
                 <p className="text-xs text-ink-400">Loading history…</p>
               ) : !historyQuery.data?.length ? (
                 <p className="text-xs text-ink-500 py-2">No session history recorded yet.</p>
               ) : (
-                <div className="divide-y hairline rounded-xl bg-ink-950/60 ring-1 ring-white/7 max-h-60 overflow-y-auto">
+                <div className="divide-y hairline rounded-lg bg-ink-950/60 border hairline max-h-60 overflow-y-auto">
                   {historyQuery.data.slice(0, 15).map((h, i) => {
                     const recLogs = Object.entries(h.logs ?? {}).filter(
                       ([, l]) => l.type === 'GUACAMOLE_SESSION_RECORDING',
@@ -450,10 +890,10 @@ export function ManageConnectionPage() {
                       <div key={h.uuid ?? i} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
                         <div>
                           <span className="font-mono text-ink-100">{h.username}</span>
-                          <span className="ml-2 text-ink-400">{formatDateTime(h.startDate)}</span>
+                          <span className="ml-2 text-ink-400 tabular-nums">{formatDateTime(h.startDate)}</span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-ink-400">
+                          <span className="font-mono text-ink-400 tabular-nums">
                             {h.endDate ? formatDuration(h.endDate - h.startDate) : h.active ? 'Active' : '—'}
                           </span>
                           {recLogs.map(([logName]) =>
@@ -483,11 +923,57 @@ export function ManageConnectionPage() {
         <SaveAsTemplateModal
           defaultName={name || `${protocolLabel(protocol)} Connection`}
           protocol={protocol}
-          parameters={parameters}
+          parameters={stripRecordingParams(parameters)}
           attributes={attributes}
           onClose={() => setSaveTemplateOpen(false)}
         />
       )}
     </AppShell>
+  )
+}
+
+function PasswordField({
+  id,
+  label,
+  value,
+  placeholder,
+  shown,
+  onToggle,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: string
+  placeholder: string
+  shown: boolean
+  onToggle: () => void
+  onChange: (v: string) => void
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="block text-xs font-medium text-ink-300 mb-1.5">
+        {label}
+      </label>
+      <div className="relative">
+        <input
+          id={id}
+          type={shown ? 'text' : 'password'}
+          autoComplete="new-password"
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+          className="field pr-10"
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={onToggle}
+          aria-label={shown ? 'Hide password' : 'Show password'}
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-ink-400 hover:text-ink-100"
+        >
+          {shown ? <EyeOffIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
+        </button>
+      </div>
+    </div>
   )
 }

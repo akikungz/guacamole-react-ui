@@ -6,6 +6,7 @@ import { getConnectionTree, patchConnections } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import type { PatchOperation } from '../api/types'
 import { flattenGroupOptions } from '../lib/adminHelpers'
+import { enforceDefaultRecording } from '../lib/connectionPolicy'
 import type { ConnectionTemplate } from '../lib/connectionTemplates'
 import { AlertTriangleIcon, CheckIcon, ExternalLinkIcon, XIcon } from './Icons'
 import { ProtocolBadge } from './ProtocolBadge'
@@ -144,7 +145,7 @@ export function InstantiateTemplateModal({
             name: item.name,
             parentIdentifier: parentId,
             protocol: template.protocol,
-            parameters: params,
+            parameters: enforceDefaultRecording(params),
             attributes: template.attributes,
           },
         }
