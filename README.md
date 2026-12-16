@@ -99,6 +99,15 @@ docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
+### Deploying on CasaOS
+
+Use [`docker-compose.casaos.yml`](docker-compose.casaos.yml) (includes `x-casaos` metadata and `/DATA/AppData/guacamole-react-ui/` persistent mounts for PostgreSQL & session recordings):
+
+1. Open **CasaOS → App Store → Install a customized app → Import**
+2. Paste or upload `docker-compose.casaos.yml`
+3. Update `POSTGRES_PASSWORD` / `POSTGRESQL_PASSWORD` consistently across `postgres`, `guacamole`, and `custom-api`
+4. Click **Install** — CasaOS creates a dashboard tile on port `8080` (default admin: `guacadmin` / `guacadmin`)
+
 ### Deploying against an existing Guacamole server
 
 ```bash
