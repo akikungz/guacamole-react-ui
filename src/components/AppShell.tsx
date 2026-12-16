@@ -1,30 +1,244 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link, NavLink, useLocation } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { changePassword } from '../api/endpoints'
+import {
+  changePassword,
+  getActiveConnections,
+  getEffectivePermissions,
+} from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import { useAuth, useSession } from '../auth/useAuth'
-import { useBranding } from '../lib/branding'
+import { canAdminDataSource } from '../lib/adminHelpers'
+import { updateBranding, useBranding } from '../lib/branding'
 import { initials } from '../lib/format'
 import { BrandMark } from './Brand'
 import {
   ActivityIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
+  DatabaseIcon,
+  HistoryIcon,
   KeyIcon,
+  LayersIcon,
   LogOutIcon,
+  MenuIcon,
   MonitorIcon,
+  MoonIcon,
+  PaletteIcon,
+  PanelLeftIcon,
+  ServerIcon,
   SettingsIcon,
+  ShieldIcon,
+  SlidersIcon,
+  SunIcon,
+  UserIcon,
+  UsersIcon,
   XIcon,
 } from './Icons'
+
+const SIDEBAR_STORAGE_KEY = 'GUAC_SIDEBAR_COLLAPSED'
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+interface NavItem {
+  to: string
+  label: string
+  icon: typeof MonitorIcon
+  end?: boolean
+  badge?: number
+  matchPrefix?: string
+}
+
+function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }> {
+  if (pathname === '/' || pathname === '') {
+    return [{ label: 'Access' }, { label: 'Connections' }]
+  }
+  if (pathname.startsWith('/sessions')) {
+    return [{ label: 'Access', to: '/' }, { label: 'Active Sessions' }]
+  }
+  if (pathname.startsWith('/import/')) {
+    return [
+      { label: 'Administration' },
+      { label: 'Connections', to: '/settings/connections' },
+      { label: 'Bulk Import' },
+    ]
+  }
+  if (pathname.startsWith('/manage/')) {
+    const parts = pathname.split('/').filter(Boolean)
+    const resource = parts[2]
+    const id = parts[3]
+    const labels: Record<string, { section: string; tab: string }> = {
+      connections: { section: 'Connections', tab: 'connections' },
+      connectionGroups: { section: 'Connection Groups', tab: 'connections' },
+      sharingProfiles: { section: 'Sharing Profiles', tab: 'connections' },
+      users: { section: 'Users', tab: 'users' },
+      userGroups: { section: 'User Groups', tab: 'userGroups' },
+    }
+    const meta = labels[resource ?? '']
+    const ds = parts[1]
+    return [
+      { label: 'Administration' },
+      ...(meta
+        ? [{ label: meta.section, to: ds ? `/settings/${ds}/${meta.tab}` : `/settings/${meta.tab}` }]
+        : []),
+      { label: id === 'new' ? 'Create New' : 'Edit' },
+    ]
+  }
+  if (pathname.startsWith('/settings')) {
+    if (pathname.includes('/recording/')) {
+      return [
+        { label: 'Administration' },
+        { label: 'Session History', to: '/settings/history' },
+        { label: 'Recording Playback' },
+      ]
+    }
+    const parts = pathname.split('/').filter(Boolean)
+    const tab = parts.length >= 3 ? parts[2] : parts[1]
+    const tabMeta: Record<string, { group: string; label: string }> = {
+      preferences: { group: 'Configuration', label: 'Preferences' },
+      branding: { group: 'Governance', label: 'Branding & Theme' },
+      security: { group: 'Governance', label: 'Security & Watermark' },
+      history: { group: 'Administration', label: 'Session History' },
+      connections: { group: 'Administration', label: 'Connections Inventory' },
+      templates: { group: 'Administration', label: 'Templates' },
+      users: { group: 'Administration', label: 'Users' },
+      userGroups: { group: 'Administration', label: 'User Groups' },
+    }
+    const info = tabMeta[tab ?? 'preferences'] ?? { group: 'Configuration', label: 'Settings' }
+    return [{ label: info.group }, { label: info.label }]
+  }
+  return [{ label: 'Workspace' }]
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth()
   const session = useSession()
   const branding = useBranding()
+  const location = useLocation()
+
   const [menuOpen, setMenuOpen] = useState(false)
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed)
   const menuRef = useRef<HTMLDivElement>(null)
+
+  const editableDataSources = useMemo(
+    () => session.availableDataSources.filter((ds) => !ds.endsWith('-shared')),
+    [session.availableDataSources],
+  )
+  const primaryDs = editableDataSources[0] ?? session.dataSource
+  const encodedDs = encodeURIComponent(primaryDs)
+
+  // Shares cache key with SettingsPage so there are no redundant requests.
+  const permsQuery = useQuery({
+    queryKey: ['effective-permissions', primaryDs],
+    queryFn: () => getEffectivePermissions(primaryDs),
+    staleTime: 30_000,
+  })
+
+  // Lightweight live session count badge for sidebar.
+  const activeCountQuery = useQuery({
+    queryKey: ['sidebar-active-count', session.availableDataSources],
+    queryFn: async () => {
+      const results = await Promise.allSettled(
+        session.availableDataSources.map((ds) => getActiveConnections(ds)),
+      )
+      let count = 0
+      for (const r of results) {
+        if (r.status === 'fulfilled') count += Object.keys(r.value).length
+      }
+      return count
+    },
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+  })
+
+  const perms = permsQuery.data
+  const isAdmin = canAdminDataSource(perms)
+  const sys = new Set(perms?.systemPermissions ?? [])
+  const isSystemAdmin = sys.has('ADMINISTER')
+
+  const canManageUsers =
+    isSystemAdmin ||
+    sys.has('CREATE_USER') ||
+    Object.keys(perms?.userPermissions ?? {}).length > 1
+  const canManageGroups =
+    isSystemAdmin ||
+    sys.has('CREATE_USER_GROUP') ||
+    Object.keys(perms?.userGroupPermissions ?? {}).length > 0
+  const canManageConnections =
+    isSystemAdmin ||
+    sys.has('CREATE_CONNECTION') ||
+    sys.has('CREATE_CONNECTION_GROUP') ||
+    sys.has('CREATE_SHARING_PROFILE') ||
+    isAdmin
+
+  const activeCount = activeCountQuery.data ?? 0
+
+  const accessItems: NavItem[] = [
+    { to: '/', label: 'Connections', icon: MonitorIcon, end: true },
+    {
+      to: '/sessions',
+      label: 'Active Sessions',
+      icon: ActivityIcon,
+      badge: activeCount > 0 ? activeCount : undefined,
+    },
+  ]
+
+  const adminItems: NavItem[] = [
+    ...(isAdmin
+      ? [{ to: `/settings/${encodedDs}/history`, label: 'Session History', icon: HistoryIcon }]
+      : []),
+    ...(canManageConnections
+      ? [
+          {
+            to: `/settings/${encodedDs}/connections`,
+            label: 'Connections',
+            icon: ServerIcon,
+            matchPrefix: `/manage/${encodedDs}/connection`,
+          },
+          { to: `/settings/${encodedDs}/templates`, label: 'Templates', icon: LayersIcon },
+        ]
+      : []),
+    ...(canManageUsers
+      ? [
+          {
+            to: `/settings/${encodedDs}/users`,
+            label: 'Users',
+            icon: UserIcon,
+            matchPrefix: `/manage/${encodedDs}/users`,
+          },
+        ]
+      : []),
+    ...(canManageGroups
+      ? [
+          {
+            to: `/settings/${encodedDs}/userGroups`,
+            label: 'User Groups',
+            icon: UsersIcon,
+            matchPrefix: `/manage/${encodedDs}/userGroups`,
+          },
+        ]
+      : []),
+  ]
+
+  const configItems: NavItem[] = [
+    ...(isSystemAdmin
+      ? [
+          { to: '/settings/security', label: 'Security & Watermark', icon: ShieldIcon },
+          { to: '/settings/branding', label: 'Branding & Theme', icon: PaletteIcon },
+        ]
+      : []),
+    { to: '/settings/preferences', label: 'Preferences', icon: SlidersIcon },
+  ]
 
   useEffect(() => {
     if (!menuOpen) return
@@ -42,120 +256,395 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }, [menuOpen])
 
-  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    clsx(
-      'inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors',
-      isActive
-        ? 'bg-ink-700/90 text-ink-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-        : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100',
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
+
+  const resolvedTheme =
+    branding.themeMode === 'system'
+      ? window.matchMedia?.('(prefers-color-scheme: light)').matches
+        ? 'light'
+        : 'dark'
+      : branding.themeMode
+
+  const toggleQuickTheme = () => {
+    updateBranding({ themeMode: resolvedTheme === 'dark' ? 'light' : 'dark' })
+  }
+
+  const breadcrumbs = getBreadcrumbs(location.pathname)
+
+  const renderNavSection = (title: string, items: NavItem[], isCompact: boolean) => {
+    if (items.length === 0) return null
+    return (
+      <div className="space-y-1">
+        {!isCompact && (
+          <div className="px-2.5 pb-1 pt-2 text-[0.65rem] font-semibold uppercase tracking-wider text-ink-500">
+            {title}
+          </div>
+        )}
+        {isCompact && <div className="my-2 mx-2 border-t hairline" />}
+        {items.map((item) => {
+          const IconComp = item.icon
+          const extraActive = item.matchPrefix ? location.pathname.startsWith(item.matchPrefix) : false
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              title={isCompact ? item.label : undefined}
+              onClick={() => setMobileNavOpen(false)}
+              className={({ isActive }) => {
+                const active = isActive || extraActive
+                return clsx(
+                  'group relative flex items-center rounded-lg text-[0.8125rem] font-medium transition-colors',
+                  isCompact ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-2',
+                  active
+                    ? 'bg-avocado-500/12 text-ink-50 ring-1 ring-inset ring-avocado-500/25'
+                    : 'text-ink-300 hover:bg-ink-800/80 hover:text-ink-100',
+                )
+              }}
+            >
+              {({ isActive }) => {
+                const active = isActive || extraActive
+                return (
+                  <>
+                    <IconComp
+                      className={clsx(
+                        'w-4 h-4 shrink-0 transition-colors',
+                        active ? 'text-avocado-400' : 'text-ink-400 group-hover:text-ink-200',
+                      )}
+                    />
+                    {!isCompact && <span className="truncate flex-1">{item.label}</span>}
+                    {!isCompact && item.badge !== undefined && (
+                      <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-avocado-500/18 px-1.5 py-0.5 font-mono text-[0.65rem] font-semibold tabular-nums text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
+                        {item.badge}
+                      </span>
+                    )}
+                    {isCompact && item.badge !== undefined && (
+                      <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-avocado-400" />
+                    )}
+                  </>
+                )
+              }}
+            </NavLink>
+          )
+        })}
+      </div>
     )
+  }
+
+  const sidebarContent = (isCompact: boolean) => (
+    <div className="flex h-full flex-col bg-ink-950 border-r hairline">
+      {/* Brand header */}
+      <div
+        className={clsx(
+          'flex h-14 shrink-0 items-center border-b hairline',
+          isCompact ? 'justify-center px-2' : 'justify-between px-4',
+        )}
+      >
+        <Link
+          to="/"
+          onClick={() => setMobileNavOpen(false)}
+          className={clsx('flex items-center min-w-0 group', isCompact ? 'justify-center' : 'gap-2.5')}
+        >
+          <BrandMark className="w-7 h-7 shrink-0" />
+          {!isCompact && (
+            <div className="min-w-0 leading-tight">
+              <span className="block truncate text-sm font-semibold tracking-tight text-ink-50">
+                {branding.appName || 'Guacamole'}
+              </span>
+              <span className="block truncate text-[0.65rem] text-ink-400">
+                {branding.tagline || 'Enterprise Gateway'}
+              </span>
+            </div>
+          )}
+        </Link>
+        {mobileNavOpen && (
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+            className="lg:hidden rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+          >
+            <XIcon className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Navigation */}
+      <nav
+        aria-label="Sidebar navigation"
+        className={clsx('flex-1 overflow-y-auto py-3 space-y-4', isCompact ? 'px-2' : 'px-3')}
+      >
+        {renderNavSection('Access', accessItems, isCompact)}
+        {renderNavSection('Administration', adminItems, isCompact)}
+        {renderNavSection('Configuration', configItems, isCompact)}
+      </nav>
+
+      {/* Sidebar footer */}
+      <div className={clsx('shrink-0 border-t hairline p-2.5 space-y-2', isCompact && 'px-2')}>
+        {!isCompact && (
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-ink-900/90 px-2.5 py-2 border hairline">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldIcon
+                className={clsx(
+                  'w-3.5 h-3.5 shrink-0',
+                  isSystemAdmin ? 'text-avocado-400' : 'text-ink-400',
+                )}
+              />
+              <div className="min-w-0">
+                <div className="truncate text-[0.6875rem] font-medium text-ink-200">
+                  {isSystemAdmin ? 'System Admin' : isAdmin ? 'Administrator' : 'Standard User'}
+                </div>
+                <div className="truncate font-mono text-[0.625rem] text-ink-500">
+                  {session.dataSource}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={isCompact ? 'Expand sidebar' : 'Collapse sidebar'}
+          className={clsx(
+            'hidden lg:flex w-full items-center rounded-lg py-1.5 text-xs font-medium text-ink-400 hover:bg-ink-800/80 hover:text-ink-100 transition-colors',
+            isCompact ? 'justify-center px-2' : 'gap-2 px-2.5',
+          )}
+        >
+          <PanelLeftIcon className="w-4 h-4 shrink-0" />
+          {!isCompact && <span>Collapse sidebar</span>}
+        </button>
+      </div>
+    </div>
+  )
 
   return (
-    <div className="min-h-full flex flex-col bg-ink-900 grain">
-      <header className="sticky top-0 z-30 border-b hairline bg-ink-900/85 backdrop-blur-md">
-        <div className="mx-auto flex h-15 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-6">
-            <Link to="/" className="flex items-center gap-2.5 group focus-visible:rounded-lg">
-              <BrandMark className="w-8 h-8 transition-transform duration-200 group-hover:scale-[1.04]" />
-              <div className="leading-tight">
-                <span className="block text-[0.9375rem] font-semibold tracking-tight text-ink-50">
-                  {branding.appName || 'Guacamole'}
-                </span>
-                <span className="hidden sm:block text-[0.6875rem] text-ink-400">
-                  {branding.tagline || 'Remote Desktop Gateway'}
-                </span>
-              </div>
+    <div className="min-h-full flex bg-ink-900 text-ink-100">
+      {/* Desktop persistent sidebar */}
+      <aside
+        className={clsx(
+          'hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 z-30',
+          collapsed ? 'w-16' : 'w-60',
+        )}
+      >
+        {sidebarContent(collapsed)}
+      </aside>
+
+      {/* Mobile slide-over drawer */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden bg-black/60 backdrop-blur-[2px] animate-[fade-in_150ms_ease-out]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileNavOpen(false)
+          }}
+        >
+          <div className="w-64 max-w-[82vw] h-full animate-[slide-in-left_200ms_ease-out]">
+            {sidebarContent(false)}
+          </div>
+        </div>
+      )}
+
+      {/* Right workspace column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top utility bar */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b hairline bg-ink-900/90 px-4 sm:px-6 lg:px-8 backdrop-blur-md">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden rounded-lg p-1.5 text-ink-300 hover:bg-ink-800 hover:text-ink-50"
+            >
+              <MenuIcon className="w-5 h-5" />
+            </button>
+
+            <Link to="/" className="lg:hidden flex items-center gap-2">
+              <BrandMark className="w-7 h-7" />
             </Link>
 
-            <nav aria-label="Primary" className="flex items-center gap-1">
-              <NavLink to="/" end className={navLinkClass}>
-                <MonitorIcon className="w-4 h-4" />
-                <span>Connections</span>
-              </NavLink>
-              <NavLink to="/sessions" className={navLinkClass}>
-                <ActivityIcon className="w-4 h-4" />
-                <span className="hidden sm:inline">Active sessions</span>
-                <span className="sm:hidden">Sessions</span>
-              </NavLink>
-              <NavLink to="/settings/preferences" className={navLinkClass}>
-                <SettingsIcon className="w-4 h-4" />
-                <span>Settings</span>
-              </NavLink>
+            {/* Breadcrumbs */}
+            <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 text-xs min-w-0">
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1
+                return (
+                  <span key={`${crumb.label}-${idx}`} className="inline-flex items-center gap-1.5 min-w-0">
+                    {idx > 0 && <ChevronRightIcon className="w-3.5 h-3.5 text-ink-600 shrink-0" />}
+                    {crumb.to && !isLast ? (
+                      <Link
+                        to={crumb.to}
+                        className="truncate text-ink-400 hover:text-ink-100 transition-colors"
+                      >
+                        {crumb.label}
+                      </Link>
+                    ) : (
+                      <span
+                        className={clsx(
+                          'truncate',
+                          isLast ? 'font-medium text-ink-100' : 'text-ink-400',
+                        )}
+                      >
+                        {crumb.label}
+                      </span>
+                    )}
+                  </span>
+                )
+              })}
             </nav>
           </div>
 
-          <div className="relative" ref={menuRef}>
-            <button
-              id="user-menu-button"
-              type="button"
-              onClick={() => setMenuOpen((o) => !o)}
-              aria-expanded={menuOpen}
-              aria-haspopup="menu"
-              className="flex items-center gap-2.5 rounded-xl bg-ink-850 px-2.5 py-1.5 text-sm text-ink-100 ring-1 ring-white/8 transition-colors hover:bg-ink-800"
+          <div className="flex items-center gap-2">
+            {/* Data source indicator */}
+            <div
+              title={`Authenticated via ${session.dataSource}`}
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-2.5 py-1.5 text-[0.6875rem] font-mono text-ink-400 border hairline"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-avocado-900 font-mono text-xs font-semibold text-avocado-300 ring-1 ring-avocado-600/40">
-                {initials(session.username)}
-              </span>
-              <span className="hidden sm:inline font-medium max-w-36 truncate">{session.username}</span>
-              <ChevronDownIcon className={clsx('w-3.5 h-3.5 text-ink-400 transition-transform', menuOpen && 'rotate-180')} />
+              <DatabaseIcon className="w-3.5 h-3.5 text-ink-500" />
+              <span>{session.dataSource}</span>
+            </div>
+
+            {/* Quick Light / Dark theme toggle */}
+            <button
+              type="button"
+              onClick={toggleQuickTheme}
+              title={`Switch to ${resolvedTheme === 'dark' ? 'light' : 'dark'} theme`}
+              aria-label={`Switch to ${resolvedTheme === 'dark' ? 'light' : 'dark'} theme`}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-ink-850 text-ink-300 border hairline transition-colors hover:bg-ink-800 hover:text-ink-50"
+            >
+              {resolvedTheme === 'dark' ? (
+                <SunIcon className="w-4 h-4" />
+              ) : (
+                <MoonIcon className="w-4 h-4" />
+              )}
             </button>
 
-            {menuOpen && (
-              <div
-                role="menu"
-                className="surface-float absolute right-0 mt-2 w-60 p-1.5 ring-1 ring-white/10 animate-[rise-in_160ms_ease-out_both]"
+            {/* User account dropdown */}
+            <div className="relative" ref={menuRef}>
+              <button
+                id="user-menu-button"
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                className="flex items-center gap-2 rounded-lg bg-ink-850 px-2 py-1 text-xs text-ink-100 border hairline transition-colors hover:bg-ink-800"
               >
-                <div className="px-3 py-2 border-b hairline mb-1">
-                  <div className="text-sm font-medium text-ink-50 truncate">{session.username}</div>
-                  <div className="text-xs text-ink-400 font-mono truncate">{session.dataSource}</div>
+                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-avocado-500/16 font-mono text-[0.6875rem] font-semibold text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
+                  {initials(session.username)}
+                </span>
+                <span className="hidden sm:inline font-medium max-w-32 truncate">
+                  {session.username}
+                </span>
+                <ChevronDownIcon
+                  className={clsx(
+                    'w-3.5 h-3.5 text-ink-400 transition-transform',
+                    menuOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="surface-float absolute right-0 mt-2 w-60 p-1.5 animate-[rise-in_150ms_ease-out_both]"
+                >
+                  <div className="px-3 py-2 border-b hairline mb-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-ink-50 truncate">
+                        {session.username}
+                      </span>
+                      {isAdmin && (
+                        <span className="rounded bg-avocado-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-avocado-300">
+                          Admin
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs text-ink-400 font-mono truncate">
+                      {session.dataSource}
+                    </div>
+                  </div>
+                  <Link
+                    to="/settings/preferences"
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                  >
+                    <SettingsIcon className="w-4 h-4 text-ink-400" />
+                    Preferences
+                  </Link>
+                  {isSystemAdmin && (
+                    <>
+                      <Link
+                        to="/settings/security"
+                        role="menuitem"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                      >
+                        <ShieldIcon className="w-4 h-4 text-ink-400" />
+                        Security &amp; Watermark
+                      </Link>
+                      <Link
+                        to="/settings/branding"
+                        role="menuitem"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                      >
+                        <PaletteIcon className="w-4 h-4 text-ink-400" />
+                        Branding &amp; Theme
+                      </Link>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false)
+                      setPasswordModalOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                  >
+                    <KeyIcon className="w-4 h-4 text-ink-400" />
+                    Change password
+                  </button>
+                  <div className="my-1 border-t hairline" />
+                  <button
+                    id="sign-out-button"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false)
+                      void logout()
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-danger-400 hover:bg-danger-900/60 transition-colors"
+                  >
+                    <LogOutIcon className="w-4 h-4" />
+                    Sign out
+                  </button>
                 </div>
-                <Link
-                  to="/settings/preferences"
-                  role="menuitem"
-                  onClick={() => setMenuOpen(false)}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-200 hover:bg-ink-700/70 hover:text-ink-50 transition-colors"
-                >
-                  <SettingsIcon className="w-4 h-4 text-ink-400" />
-                  Settings
-                </Link>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false)
-                    setPasswordModalOpen(true)
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-200 hover:bg-ink-700/70 hover:text-ink-50 transition-colors"
-                >
-                  <KeyIcon className="w-4 h-4 text-ink-400" />
-                  Change password
-                </button>
-                <button
-                  id="sign-out-button"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false)
-                    void logout()
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-danger-400 hover:bg-danger-900/60 transition-colors"
-                >
-                  <LogOutIcon className="w-4 h-4" />
-                  Sign out
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-7 sm:px-6 sm:py-9">{children}</main>
+        {/* Main workspace content */}
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {children}
+        </main>
 
-      {branding.footerText && (
-        <footer className="border-t hairline bg-ink-900/60 py-3 px-4 text-center text-xs text-ink-400">
-          {branding.footerText}
-        </footer>
-      )}
+        {branding.footerText && (
+          <footer className="border-t hairline bg-ink-950/50 py-3 px-6 text-center text-xs text-ink-400">
+            {branding.footerText}
+          </footer>
+        )}
+      </div>
 
       {passwordModalOpen && (
         <ChangePasswordModal
@@ -209,12 +698,12 @@ function ChangePasswordModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm animate-[fade-in_150ms_ease-out]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs animate-[fade-in_150ms_ease-out]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="surface-float w-full max-w-md p-6 ring-1 ring-white/10 animate-[rise-in_200ms_ease-out]">
+      <div className="surface-float w-full max-w-md p-6 animate-[rise-in_180ms_ease-out]">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-base font-semibold text-ink-50">Change password</h2>
           <button
@@ -228,7 +717,7 @@ function ChangePasswordModal({
         </div>
 
         {done ? (
-          <div className="flex items-center gap-2.5 rounded-xl bg-avocado-900/70 px-4 py-3 text-sm text-avocado-300 ring-1 ring-avocado-600/40">
+          <div className="flex items-center gap-2.5 rounded-lg bg-avocado-900/70 px-4 py-3 text-sm text-avocado-300 ring-1 ring-avocado-600/40">
             <CheckIcon className="w-4 h-4 shrink-0" />
             Password updated.
           </div>
@@ -278,7 +767,7 @@ function ChangePasswordModal({
             </div>
 
             {error && (
-              <div className="rounded-xl bg-danger-900/70 px-3.5 py-2.5 text-sm text-danger-400 ring-1 ring-danger-500/30">
+              <div className="rounded-lg bg-danger-900/70 px-3.5 py-2.5 text-sm text-danger-400 ring-1 ring-danger-500/30">
                 {error}
               </div>
             )}
@@ -287,14 +776,14 @@ function ChangePasswordModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl px-4 py-2 text-sm font-medium text-ink-300 hover:bg-ink-700/70 hover:text-ink-100"
+                className="rounded-lg px-4 py-2 text-xs font-medium text-ink-300 hover:bg-ink-700/70 hover:text-ink-100"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-avocado-500 px-4 py-2 text-sm font-semibold text-ink-950 transition-colors hover:bg-avocado-400 disabled:opacity-50"
+                className="rounded-lg bg-avocado-500 px-4 py-2 text-xs font-semibold transition-colors hover:bg-avocado-400 disabled:opacity-50"
               >
                 {saving ? 'Updating…' : 'Update password'}
               </button>

@@ -74,16 +74,16 @@ export function UsersAdminTab({
           <p className="text-sm font-medium text-ink-200">No users match your filter</p>
         </div>
       ) : (
-        <div className="surface overflow-hidden ring-1 ring-white/7">
+        <div className="surface overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b hairline bg-ink-800/40 text-ink-400">
+              <thead className="border-b hairline bg-ink-900/45 text-[0.6875rem] uppercase tracking-wider text-ink-500">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Username</th>
-                  <th className="px-4 py-3 font-medium">Full name</th>
-                  <th className="px-4 py-3 font-medium">Organization</th>
-                  <th className="px-4 py-3 font-medium">Last active</th>
-                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  <th className="px-4 py-2.5 font-semibold">Username</th>
+                  <th className="px-4 py-2.5 font-semibold">Full Name</th>
+                  <th className="px-4 py-2.5 font-semibold">Organization</th>
+                  <th className="px-4 py-2.5 font-semibold">Last Active</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y hairline">

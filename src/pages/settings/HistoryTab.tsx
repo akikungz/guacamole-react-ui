@@ -96,7 +96,7 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
           </div>
           <button
             type="submit"
-            className="rounded-xl bg-ink-800 px-3.5 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/10 hover:bg-ink-700"
+            className="rounded-lg bg-ink-800 px-3.5 py-2 text-xs font-medium text-ink-100 border hairline hover:bg-ink-700"
           >
             Search
           </button>
@@ -107,31 +107,31 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
             type="button"
             disabled={entries.length === 0}
             onClick={() => downloadHistoryCsv(entries, dataSource)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
           >
-            <DownloadIcon className="w-3.5 h-3.5" />
-            Download CSV
+            <DownloadIcon className="w-3.5 h-3.5 text-ink-400" />
+            Export CSV
           </button>
           <button
             type="button"
             onClick={() => void query.refetch()}
             disabled={query.isFetching}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
           >
-            <RefreshIcon className={clsx('w-3.5 h-3.5', query.isFetching && 'animate-spin')} />
+            <RefreshIcon className={clsx('w-3.5 h-3.5 text-ink-400', query.isFetching && 'animate-spin')} />
             Refresh
           </button>
         </div>
       </div>
 
       {query.isLoading ? (
-        <div className="surface p-6 ring-1 ring-white/7 space-y-3">
+        <div className="surface p-5 space-y-3">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="h-9 rounded-lg bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+            <div key={i} className="h-9 rounded-md bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
           ))}
         </div>
       ) : entries.length === 0 ? (
-        <div className="surface px-6 py-12 text-center ring-1 ring-white/7">
+        <div className="surface px-6 py-12 text-center">
           <HistoryIcon className="mx-auto mb-3 w-7 h-7 text-ink-500" />
           <p className="text-sm font-medium text-ink-200">No connection history records found</p>
           <p className="mt-1 text-xs text-ink-400">
@@ -139,17 +139,17 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
           </p>
         </div>
       ) : (
-        <div className="surface overflow-hidden ring-1 ring-white/7">
+        <div className="surface overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b hairline bg-ink-800/40 text-ink-400">
+              <thead className="border-b hairline bg-ink-900/45 text-[0.6875rem] uppercase tracking-wider text-ink-500">
                 <tr>
                   <SortHeader label="Username" field="username" active={sortField} desc={sortDesc} onClick={toggleSort} />
-                  <SortHeader label="Start time" field="startDate" active={sortField} desc={sortDesc} onClick={toggleSort} />
-                  <th className="px-4 py-3 font-medium">Duration</th>
+                  <SortHeader label="Start Time" field="startDate" active={sortField} desc={sortDesc} onClick={toggleSort} />
+                  <th className="px-4 py-2.5 font-semibold">Duration</th>
                   <SortHeader label="Connection" field="connectionName" active={sortField} desc={sortDesc} onClick={toggleSort} />
-                  <SortHeader label="Remote host" field="remoteHost" active={sortField} desc={sortDesc} onClick={toggleSort} />
-                  <th className="px-4 py-3 text-right font-medium">Logs / Recordings</th>
+                  <SortHeader label="Remote Host" field="remoteHost" active={sortField} desc={sortDesc} onClick={toggleSort} />
+                  <th className="px-4 py-2.5 text-right font-semibold">Logs / Recordings</th>
                 </tr>
               </thead>
               <tbody className="divide-y hairline">
@@ -158,10 +158,10 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
                   return (
                     <tr key={entry.uuid ?? entry.identifier ?? idx} className="hover:bg-ink-800/45 transition-colors">
                       <td className="px-4 py-2.5 font-mono text-ink-100">{entry.username}</td>
-                      <td className="px-4 py-2.5 text-ink-300 whitespace-nowrap">
+                      <td className="px-4 py-2.5 text-ink-300 tabular-nums whitespace-nowrap">
                         {formatDateTime(entry.startDate)}
                       </td>
-                      <td className="px-4 py-2.5 font-mono text-ink-300 whitespace-nowrap">
+                      <td className="px-4 py-2.5 font-mono text-ink-300 tabular-nums whitespace-nowrap">
                         {entry.active ? (
                           <span className="text-avocado-300">Active</span>
                         ) : entry.endDate ? (
@@ -266,11 +266,11 @@ function SortHeader({
 }) {
   const isCurrent = active === field
   return (
-    <th className="px-4 py-3 font-medium">
+    <th className="px-4 py-2.5 font-semibold">
       <button
         type="button"
         onClick={() => onClick(field)}
-        className="inline-flex items-center gap-1 hover:text-ink-100 transition-colors"
+        className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink-100 transition-colors"
       >
         <span>{label}</span>
         {isCurrent && <span className="text-avocado-400">{desc ? '↓' : '↑'}</span>}

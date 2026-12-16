@@ -129,13 +129,13 @@ pub async fn reset_branding(
         VALUES (1, $1, NOW())
         ON CONFLICT (id) DO UPDATE SET
             app_name      = 'Guacamole',
-            tagline       = 'Remote Desktop Gateway',
+            tagline       = 'Enterprise Remote Access Gateway',
             login_message = '',
             footer_text   = '',
             logo_url      = '',
-            accent_color  = '#7fc24b',
+            accent_color  = '#3b82f6',
             theme_mode    = 'dark',
-            surface_tint  = 'tinted',
+            surface_tint  = 'neutral',
             updated_by    = $1,
             updated_at    = NOW()
         RETURNING app_name, tagline, login_message, footer_text, logo_url,

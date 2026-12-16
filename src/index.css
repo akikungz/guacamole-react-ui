@@ -3,50 +3,50 @@
 @import 'tailwindcss';
 
 /* ---------------------------------------------------------------------------
- * Design tokens
- * Graphite surfaces with a faint green cast, avocado accent.
+ * Enterprise Design Tokens — Neutral Minimal Slate
+ * Crisp neutral surfaces with brand-configurable accent tokens.
  * ------------------------------------------------------------------------- */
 @theme {
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 
-  --color-ink-950: hsl(150 14% 5%);
-  --color-ink-900: hsl(150 12% 7%);
-  --color-ink-850: hsl(150 10% 9%);
-  --color-ink-800: hsl(150 9% 11.5%);
-  --color-ink-700: hsl(150 7% 16%);
-  --color-ink-600: hsl(150 6% 22%);
-  --color-ink-500: hsl(150 5% 34%);
-  --color-ink-400: hsl(150 5% 52%);
-  --color-ink-300: hsl(150 6% 66%);
-  --color-ink-200: hsl(150 8% 80%);
-  --color-ink-100: hsl(150 12% 91%);
-  --color-ink-50: hsl(150 20% 97%);
+  /* Neutral Slate ink ramp (dark mode default) */
+  --color-ink-950: hsl(222 14% 5.5%);
+  --color-ink-900: hsl(222 12% 7.5%);
+  --color-ink-850: hsl(222 11% 10%);
+  --color-ink-800: hsl(222 10% 13%);
+  --color-ink-700: hsl(222 9% 18%);
+  --color-ink-600: hsl(222 8% 25%);
+  --color-ink-500: hsl(220 7% 39%);
+  --color-ink-400: hsl(220 8% 57%);
+  --color-ink-300: hsl(220 10% 72%);
+  --color-ink-200: hsl(220 13% 84%);
+  --color-ink-100: hsl(220 16% 93%);
+  --color-ink-50: hsl(220 20% 98%);
 
-  --color-avocado-300: hsl(92 62% 74%);
-  --color-avocado-400: hsl(92 52% 63%);
-  --color-avocado-500: hsl(94 46% 52%);
-  --color-avocado-600: hsl(96 48% 40%);
-  --color-avocado-700: hsl(98 50% 28%);
-  --color-avocado-900: hsl(100 40% 12%);
+  /* Accent ramp (token names retained for full compatibility; dynamically themed via branding.ts) */
+  --color-avocado-300: hsl(217 91% 76%);
+  --color-avocado-400: hsl(217 91% 66%);
+  --color-avocado-500: hsl(217 86% 56%);
+  --color-avocado-600: hsl(217 82% 45%);
+  --color-avocado-700: hsl(217 72% 31%);
+  --color-avocado-900: hsl(217 48% 14%);
 
-  --color-pit: hsl(28 42% 30%);
+  --color-pit: hsl(220 10% 30%);
 
-  --color-danger-400: hsl(8 82% 68%);
-  --color-danger-500: hsl(6 72% 58%);
-  --color-danger-900: hsl(6 45% 14%);
-  --color-warn-400: hsl(38 88% 64%);
-  --color-warn-900: hsl(38 45% 13%);
-  --color-info-400: hsl(205 80% 68%);
+  --color-danger-400: hsl(0 84% 68%);
+  --color-danger-500: hsl(0 74% 56%);
+  --color-danger-900: hsl(0 48% 14%);
+  --color-warn-400: hsl(38 92% 62%);
+  --color-warn-900: hsl(38 48% 13%);
+  --color-info-400: hsl(205 85% 66%);
 
-  --shadow-raised: 0 1px 0 0 hsl(0 0% 100% / 0.04) inset, 0 1px 2px hsl(150 30% 2% / 0.5),
-    0 8px 24px -12px hsl(150 30% 2% / 0.6);
-  --shadow-float: 0 1px 0 0 hsl(0 0% 100% / 0.05) inset, 0 24px 64px -16px hsl(150 40% 2% / 0.85),
-    0 4px 16px -4px hsl(150 40% 2% / 0.5);
+  --shadow-raised: 0 1px 2px hsl(222 30% 2% / 0.35);
+  --shadow-float: 0 16px 40px -12px hsl(222 40% 2% / 0.72), 0 4px 12px -2px hsl(222 30% 2% / 0.45);
 
-  --animate-fade-in: fade-in 180ms ease-out both;
-  --animate-rise-in: rise-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  --animate-slide-in-left: slide-in-left 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fade-in: fade-in 150ms ease-out both;
+  --animate-rise-in: rise-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-slide-in-left: slide-in-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   --animate-pulse-soft: pulse-soft 1.6s ease-in-out infinite;
 
   @keyframes fade-in {
@@ -54,15 +54,15 @@
     to { opacity: 1; }
   }
   @keyframes rise-in {
-    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    from { opacity: 0; transform: translateY(4px) scale(0.99); }
     to { opacity: 1; transform: none; }
   }
   @keyframes slide-in-left {
-    from { opacity: 0; transform: translateX(-16px); }
+    from { opacity: 0; transform: translateX(-14px); }
     to { opacity: 1; transform: none; }
   }
   @keyframes pulse-soft {
-    0%, 100% { opacity: 0.55; }
+    0%, 100% { opacity: 0.5; }
     50% { opacity: 1; }
   }
 }
@@ -70,6 +70,10 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --color-accent-fg: #ffffff;
+    --border-subtle: hsl(220 14% 90% / 0.08);
+    --border-strong: hsl(220 14% 90% / 0.14);
+    --surface-hover: hsl(220 14% 90% / 0.04);
   }
 
   html {
@@ -81,11 +85,11 @@
   body {
     @apply bg-ink-900 text-ink-100 font-sans;
     font-feature-settings: 'cv11', 'ss01', 'ss03';
-    letter-spacing: -0.006em;
+    letter-spacing: -0.008em;
   }
 
   ::selection {
-    background: hsl(94 46% 52% / 0.35);
+    background: color-mix(in srgb, var(--color-avocado-500) 30%, transparent);
   }
 
   :focus-visible {
@@ -100,97 +104,187 @@
 }
 
 @layer components {
-  /* Subtle film-grain texture so large surfaces don't look flat. */
+  /* Retained as clean layout hook (grain noise removed for crisp enterprise UI). */
   .grain {
     position: relative;
-    isolation: isolate;
-  }
-  .grain::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    opacity: 0.05;
-    mix-blend-mode: overlay;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   }
 
   .surface {
-    @apply bg-ink-850 rounded-2xl;
+    @apply bg-ink-850 rounded-xl;
+    border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-raised);
-    background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.025), transparent 40%);
   }
 
   .surface-float {
-    @apply bg-ink-800 rounded-2xl;
+    @apply bg-ink-800 rounded-xl;
+    border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-float);
-    background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.035), transparent 50%);
   }
 
   .hairline {
-    border-color: hsl(150 20% 90% / 0.07);
+    border-color: var(--border-subtle);
   }
 
   .eyebrow {
     @apply text-[0.6875rem] font-semibold uppercase text-ink-400;
-    letter-spacing: 0.09em;
+    letter-spacing: 0.07em;
+  }
+
+  .kbd {
+    @apply inline-flex items-center justify-center rounded border px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none text-ink-400;
+    border-color: var(--border-strong);
+    background: var(--color-ink-800);
+  }
+
+  .kpi-card {
+    @apply bg-ink-850 rounded-xl px-4 py-3.5 transition-colors;
+    border: 1px solid var(--border-subtle);
   }
 
   .field {
-    @apply w-full rounded-xl bg-ink-950/70 px-3.5 py-2.5 text-[0.9375rem] text-ink-50 placeholder:text-ink-500
-      transition-[background-color,box-shadow] duration-150 outline-none;
-    box-shadow: 0 0 0 1px hsl(150 20% 90% / 0.08) inset;
+    @apply w-full rounded-lg bg-ink-950/80 px-3 py-2 text-sm text-ink-50 placeholder:text-ink-500
+      transition-[background-color,box-shadow,border-color] duration-150 outline-none;
+    box-shadow: 0 0 0 1px var(--border-strong) inset;
   }
   .field:hover {
-    box-shadow: 0 0 0 1px hsl(150 20% 90% / 0.14) inset;
+    box-shadow: 0 0 0 1px hsl(220 14% 90% / 0.22) inset;
   }
   .field:focus {
     @apply bg-ink-950;
-    box-shadow: 0 0 0 1px var(--color-avocado-500) inset, 0 0 0 4px color-mix(in srgb, var(--color-avocado-500) 20%, transparent);
+    box-shadow:
+      0 0 0 1px var(--color-avocado-500) inset,
+      0 0 0 3px color-mix(in srgb, var(--color-avocado-500) 20%, transparent);
+  }
+
+  /* Architectural grid pattern for split-screen enterprise login */
+  .enterprise-grid-bg {
+    background-image:
+      linear-gradient(to right, hsl(220 14% 90% / 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, hsl(220 14% 90% / 0.04) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+
+  /* Theme-aware protocol badges (Dark default) */
+  .proto-badge-ssh {
+    background: color-mix(in srgb, var(--color-avocado-500) 14%, transparent);
+    color: var(--color-avocado-300);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-avocado-500) 32%, transparent);
+  }
+  .proto-badge-rdp {
+    background: hsl(158 64% 42% / 0.14);
+    color: hsl(158 72% 72%);
+    box-shadow: inset 0 0 0 1px hsl(158 64% 48% / 0.3);
+  }
+  .proto-badge-vnc {
+    background: hsl(204 86% 54% / 0.14);
+    color: hsl(204 92% 76%);
+    box-shadow: inset 0 0 0 1px hsl(204 86% 58% / 0.3);
+  }
+  .proto-badge-kubernetes {
+    background: hsl(192 84% 48% / 0.14);
+    color: hsl(192 90% 74%);
+    box-shadow: inset 0 0 0 1px hsl(192 84% 52% / 0.3);
+  }
+  .proto-badge-telnet {
+    background: hsl(38 88% 52% / 0.14);
+    color: hsl(38 92% 70%);
+    box-shadow: inset 0 0 0 1px hsl(38 88% 56% / 0.3);
+  }
+  .proto-badge-balancing {
+    background: hsl(262 80% 60% / 0.14);
+    color: hsl(262 90% 80%);
+    box-shadow: inset 0 0 0 1px hsl(262 80% 62% / 0.3);
+  }
+  .proto-badge-default {
+    background: var(--color-ink-800);
+    color: var(--color-ink-200);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
 }
 
-/* Light-mode refinements for surfaces, borders, and primary buttons */
+/* Contrast-aware foreground on primary accent buttons */
+.bg-avocado-500 {
+  color: var(--color-accent-fg);
+}
+
+/* ---------------------------------------------------------------------------
+ * Light-mode refinements for surfaces, borders, badges, and utility classes
+ * ------------------------------------------------------------------------- */
 :root[data-theme='light'] {
   color-scheme: light;
-  --shadow-raised: 0 1px 2px hsl(210 20% 20% / 0.06), 0 6px 20px -10px hsl(210 20% 20% / 0.12);
-  --shadow-float: 0 18px 48px -12px hsl(210 25% 15% / 0.2), 0 2px 8px -2px hsl(210 20% 20% / 0.08);
-  --color-danger-400: hsl(6 74% 46%);
-  --color-danger-500: hsl(6 74% 52%);
-  --color-danger-900: hsl(6 80% 94%);
-  --color-warn-400: hsl(34 86% 38%);
-  --color-warn-900: hsl(38 90% 93%);
+  --border-subtle: hsl(220 15% 15% / 0.09);
+  --border-strong: hsl(220 15% 15% / 0.16);
+  --surface-hover: hsl(220 15% 15% / 0.035);
+  --shadow-raised: 0 1px 2px hsl(220 20% 15% / 0.05);
+  --shadow-float: 0 14px 36px -10px hsl(220 25% 15% / 0.16), 0 2px 8px -2px hsl(220 20% 15% / 0.08);
+  --color-danger-400: hsl(0 72% 45%);
+  --color-danger-500: hsl(0 72% 50%);
+  --color-danger-900: hsl(0 84% 95%);
+  --color-warn-400: hsl(32 88% 36%);
+  --color-warn-900: hsl(38 92% 94%);
+  --color-info-400: hsl(208 82% 42%);
 }
-:root[data-theme='light'] .grain::before {
-  opacity: 0.025;
-}
-:root[data-theme='light'] .hairline {
-  border-color: hsl(210 15% 15% / 0.09);
-}
+
 :root[data-theme='light'] .surface {
-  background-image: none;
-  border: 1px solid hsl(210 15% 15% / 0.08);
+  background: #ffffff;
 }
 :root[data-theme='light'] .surface-float {
   background: #ffffff;
-  background-image: none;
-  border: 1px solid hsl(210 15% 15% / 0.1);
+}
+:root[data-theme='light'] .kpi-card {
+  background: #ffffff;
 }
 :root[data-theme='light'] .field {
   background: #ffffff;
-  box-shadow: 0 0 0 1px hsl(210 15% 15% / 0.14) inset;
+  box-shadow: 0 0 0 1px hsl(220 15% 15% / 0.15) inset;
 }
 :root[data-theme='light'] .field:hover {
-  box-shadow: 0 0 0 1px hsl(210 15% 15% / 0.24) inset;
+  box-shadow: 0 0 0 1px hsl(220 15% 15% / 0.28) inset;
 }
-:root[data-theme='light'] .bg-avocado-500 {
-  color: #ffffff;
+:root[data-theme='light'] .field:focus {
+  background: #ffffff;
 }
+:root[data-theme='light'] .enterprise-grid-bg {
+  background-image:
+    linear-gradient(to right, hsl(220 15% 15% / 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, hsl(220 15% 15% / 0.045) 1px, transparent 1px);
+}
+:root[data-theme='light'] .ring-white\/6,
 :root[data-theme='light'] .ring-white\/7,
 :root[data-theme='light'] .ring-white\/8,
-:root[data-theme='light'] .ring-white\/10 {
-  --tw-ring-color: hsl(210 15% 15% / 0.1);
+:root[data-theme='light'] .ring-white\/10,
+:root[data-theme='light'] .ring-white\/14 {
+  --tw-ring-color: hsl(220 15% 15% / 0.1);
+}
+:root[data-theme='light'] .proto-badge-ssh {
+  background: color-mix(in srgb, var(--color-avocado-500) 12%, transparent);
+  color: var(--color-avocado-300);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-avocado-500) 26%, transparent);
+}
+:root[data-theme='light'] .proto-badge-rdp {
+  background: hsl(158 68% 94%);
+  color: hsl(158 76% 26%);
+  box-shadow: inset 0 0 0 1px hsl(158 55% 78%);
+}
+:root[data-theme='light'] .proto-badge-vnc {
+  background: hsl(204 88% 94%);
+  color: hsl(204 84% 30%);
+  box-shadow: inset 0 0 0 1px hsl(204 72% 80%);
+}
+:root[data-theme='light'] .proto-badge-kubernetes {
+  background: hsl(192 84% 94%);
+  color: hsl(192 82% 28%);
+  box-shadow: inset 0 0 0 1px hsl(192 65% 78%);
+}
+:root[data-theme='light'] .proto-badge-telnet {
+  background: hsl(38 92% 93%);
+  color: hsl(32 86% 30%);
+  box-shadow: inset 0 0 0 1px hsl(38 78% 76%);
+}
+:root[data-theme='light'] .proto-badge-balancing {
+  background: hsl(262 82% 95%);
+  color: hsl(262 68% 38%);
+  box-shadow: inset 0 0 0 1px hsl(262 65% 82%);
 }
 
 /* The Guacamole display element manages its own sizing; keep it crisp. */
@@ -201,7 +295,7 @@
   image-rendering: pixelated;
 }
 
-/* Official Guacamole.OnScreenKeyboard layout + graphite/avocado theme */
+/* Official Guacamole.OnScreenKeyboard layout + enterprise neutral slate theme */
 .guac-keyboard {
   display: inline-block;
   width: 100%;
@@ -229,9 +323,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 0.28em;
+  border-radius: 0.24em;
   background: var(--color-ink-800);
-  border: 0.09em solid hsl(150 20% 90% / 0.12);
+  border: 0.09em solid var(--border-strong);
   color: var(--color-ink-100);
   font-size: 38%;
   font-weight: 500;
@@ -273,7 +367,7 @@
 .guac-keyboard .guac-keyboard-key.guac-keyboard-pressed {
   background: var(--color-avocado-500);
   border-color: var(--color-avocado-300);
-  color: var(--color-ink-950);
+  color: var(--color-accent-fg);
 }
 .guac-keyboard .guac-keyboard-group {
   line-height: 0;

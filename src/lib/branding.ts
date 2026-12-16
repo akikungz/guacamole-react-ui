@@ -35,24 +35,25 @@ export interface AccentPreset {
 }
 
 export const ACCENT_PRESETS: AccentPreset[] = [
-  { id: 'avocado', label: 'Avocado', hex: '#7fc24b' },
-  { id: 'emerald', label: 'Emerald', hex: '#34d399' },
-  { id: 'ocean', label: 'Ocean', hex: '#38bdf8' },
-  { id: 'cobalt', label: 'Cobalt', hex: '#60a5fa' },
+  { id: 'cobalt', label: 'Enterprise Blue', hex: '#3b82f6' },
+  { id: 'indigo', label: 'Indigo', hex: '#6366f1' },
+  { id: 'slate', label: 'Slate', hex: '#64748b' },
+  { id: 'emerald', label: 'Emerald', hex: '#10b981' },
+  { id: 'teal', label: 'Teal', hex: '#14b8a6' },
   { id: 'amber', label: 'Amber', hex: '#f59e0b' },
-  { id: 'coral', label: 'Coral', hex: '#fb7185' },
-  { id: 'teal', label: 'Teal', hex: '#2dd4bf' },
+  { id: 'coral', label: 'Rose', hex: '#f43f5e' },
+  { id: 'avocado', label: 'Classic Green', hex: '#7fc24b' },
 ]
 
 export const DEFAULT_BRANDING: OrganizationBranding = {
   appName: 'Guacamole',
-  tagline: 'Remote Desktop Gateway',
+  tagline: 'Enterprise Remote Access Gateway',
   loginMessage: '',
   footerText: '',
   logoUrl: '',
-  accentColor: '#7fc24b',
+  accentColor: '#3b82f6',
   themeMode: 'dark',
-  surfaceTint: 'tinted',
+  surfaceTint: 'neutral',
 }
 
 const STORAGE_KEY = 'GUAC_REACT_BRANDING'
@@ -281,63 +282,94 @@ function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
 }
 
+function hslToRelativeLuminance(h: number, s: number, l: number): number {
+  const sn = s / 100
+  const ln = l / 100
+  const c = (1 - Math.abs(2 * ln - 1)) * sn
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = ln - c / 2
+  let r: number
+  let g: number
+  let b: number
+  if (h < 60) [r, g, b] = [c, x, 0]
+  else if (h < 120) [r, g, b] = [x, c, 0]
+  else if (h < 180) [r, g, b] = [0, c, x]
+  else if (h < 240) [r, g, b] = [0, x, c]
+  else if (h < 300) [r, g, b] = [x, 0, c]
+  else [r, g, b] = [c, 0, x]
+  const lin = (v: number) => {
+    const ch = v + m
+    return ch <= 0.03928 ? ch / 12.92 : ((ch + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
 export function applyBrandingToDocument(branding: OrganizationBranding) {
   const root = document.documentElement
   const resolved = resolveTheme(branding.themeMode)
   root.dataset.theme = resolved
 
   const { h, s, l } = hexToHsl(branding.accentColor)
-  const sat = Math.max(25, Math.min(85, s))
-  const baseL = resolved === 'light' ? Math.min(44, Math.max(32, l)) : Math.min(62, Math.max(46, l))
+  const isNeutralAccent = s < 18
+  const sat = isNeutralAccent ? Math.max(6, s) : Math.max(25, Math.min(88, s))
+  const baseL =
+    resolved === 'light'
+      ? Math.min(46, Math.max(32, l))
+      : Math.min(60, Math.max(46, l))
 
   if (resolved === 'light') {
-    root.style.setProperty('--color-avocado-300', `hsl(${h} ${Math.min(85, sat)}% 30%)`)
+    root.style.setProperty('--color-avocado-300', `hsl(${h} ${Math.min(88, sat)}% 30%)`)
     root.style.setProperty('--color-avocado-400', `hsl(${h} ${sat}% ${Math.max(26, baseL - 6)}%)`)
     root.style.setProperty('--color-avocado-500', `hsl(${h} ${sat}% ${baseL}%)`)
     root.style.setProperty('--color-avocado-600', `hsl(${h} ${sat}% ${Math.min(54, baseL + 8)}%)`)
-    root.style.setProperty('--color-avocado-700', `hsl(${h} ${Math.max(20, sat - 10)}% 78%)`)
-    root.style.setProperty('--color-avocado-900', `hsl(${h} ${Math.max(20, sat - 15)}% 92%)`)
+    root.style.setProperty('--color-avocado-700', `hsl(${h} ${Math.max(12, sat - 10)}% 78%)`)
+    root.style.setProperty('--color-avocado-900', `hsl(${h} ${Math.max(12, sat - 15)}% 93%)`)
   } else {
-    root.style.setProperty('--color-avocado-300', `hsl(${h} ${Math.min(85, sat + 8)}% ${Math.min(82, baseL + 22)}%)`)
-    root.style.setProperty('--color-avocado-400', `hsl(${h} ${Math.min(80, sat + 4)}% ${Math.min(72, baseL + 11)}%)`)
+    root.style.setProperty('--color-avocado-300', `hsl(${h} ${Math.min(90, sat + 6)}% ${Math.min(82, baseL + 20)}%)`)
+    root.style.setProperty('--color-avocado-400', `hsl(${h} ${Math.min(88, sat + 3)}% ${Math.min(72, baseL + 10)}%)`)
     root.style.setProperty('--color-avocado-500', `hsl(${h} ${sat}% ${baseL}%)`)
-    root.style.setProperty('--color-avocado-600', `hsl(${h} ${sat}% ${Math.max(28, baseL - 12)}%)`)
-    root.style.setProperty('--color-avocado-700', `hsl(${h} ${sat}% ${Math.max(20, baseL - 24)}%)`)
-    root.style.setProperty('--color-avocado-900', `hsl(${h} ${Math.max(20, sat - 10)}% 13%)`)
+    root.style.setProperty('--color-avocado-600', `hsl(${h} ${sat}% ${Math.max(28, baseL - 11)}%)`)
+    root.style.setProperty('--color-avocado-700', `hsl(${h} ${sat}% ${Math.max(20, baseL - 22)}%)`)
+    root.style.setProperty('--color-avocado-900', `hsl(${h} ${Math.max(12, sat - 14)}% 14%)`)
   }
 
-  const surfaceHue = branding.surfaceTint === 'tinted' ? h : 150
-  const tintScale = branding.surfaceTint === 'tinted' ? 1 : 0.15
+  // Pick crisp white or dark text on primary buttons based on WCAG relative luminance.
+  const accentLum = hslToRelativeLuminance(h, sat, baseL)
+  root.style.setProperty('--color-accent-fg', accentLum > 0.36 ? '#090b0f' : '#ffffff')
+
+  // Neutral minimal slate surfaces by default; subtle tinting when opted in.
+  const surfaceHue = branding.surfaceTint === 'tinted' ? h : 222
+  const tintScale = branding.surfaceTint === 'tinted' ? 0.9 : 0.7
   if (resolved === 'dark') {
-    root.style.setProperty('--color-ink-950', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 5%)`)
-    root.style.setProperty('--color-ink-900', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 7%)`)
-    root.style.setProperty('--color-ink-850', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 9.5%)`)
-    root.style.setProperty('--color-ink-800', `hsl(${surfaceHue} ${Math.round(9 * tintScale)}% 12%)`)
-    root.style.setProperty('--color-ink-700', `hsl(${surfaceHue} ${Math.round(7 * tintScale)}% 16.5%)`)
-    root.style.setProperty('--color-ink-600', `hsl(${surfaceHue} ${Math.round(6 * tintScale)}% 23%)`)
-    root.style.setProperty('--color-ink-500', `hsl(${surfaceHue} ${Math.round(5 * tintScale)}% 36%)`)
-    root.style.setProperty('--color-ink-400', `hsl(${surfaceHue} ${Math.round(5 * tintScale)}% 54%)`)
-    root.style.setProperty('--color-ink-300', `hsl(${surfaceHue} ${Math.round(6 * tintScale)}% 68%)`)
-    root.style.setProperty('--color-ink-200', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 81%)`)
-    root.style.setProperty('--color-ink-100', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 92%)`)
-    root.style.setProperty('--color-ink-50', `hsl(${surfaceHue} ${Math.round(16 * tintScale)}% 97%)`)
+    root.style.setProperty('--color-ink-950', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 5.5%)`)
+    root.style.setProperty('--color-ink-900', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 7.5%)`)
+    root.style.setProperty('--color-ink-850', `hsl(${surfaceHue} ${Math.round(11 * tintScale)}% 10%)`)
+    root.style.setProperty('--color-ink-800', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 13%)`)
+    root.style.setProperty('--color-ink-700', `hsl(${surfaceHue} ${Math.round(9 * tintScale)}% 18%)`)
+    root.style.setProperty('--color-ink-600', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 25%)`)
+    root.style.setProperty('--color-ink-500', `hsl(${surfaceHue} ${Math.round(7 * tintScale)}% 39%)`)
+    root.style.setProperty('--color-ink-400', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 57%)`)
+    root.style.setProperty('--color-ink-300', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 72%)`)
+    root.style.setProperty('--color-ink-200', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 84%)`)
+    root.style.setProperty('--color-ink-100', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 93%)`)
+    root.style.setProperty('--color-ink-50', `hsl(${surfaceHue} ${Math.round(18 * tintScale)}% 98%)`)
   } else {
-    root.style.setProperty('--color-ink-950', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 98%)`)
-    root.style.setProperty('--color-ink-900', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 96%)`)
+    root.style.setProperty('--color-ink-950', `hsl(${surfaceHue} ${Math.round(16 * tintScale)}% 98.5%)`)
+    root.style.setProperty('--color-ink-900', `hsl(${surfaceHue} ${Math.round(16 * tintScale)}% 96.5%)`)
     root.style.setProperty('--color-ink-850', `hsl(0 0% 100%)`)
-    root.style.setProperty('--color-ink-800', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 93%)`)
-    root.style.setProperty('--color-ink-700', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 88%)`)
-    root.style.setProperty('--color-ink-600', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 78%)`)
-    root.style.setProperty('--color-ink-500', `hsl(${surfaceHue} ${Math.round(7 * tintScale)}% 54%)`)
-    root.style.setProperty('--color-ink-400', `hsl(${surfaceHue} ${Math.round(7 * tintScale)}% 42%)`)
-    root.style.setProperty('--color-ink-300', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 32%)`)
-    root.style.setProperty('--color-ink-200', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 22%)`)
-    root.style.setProperty('--color-ink-100', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 14%)`)
-    root.style.setProperty('--color-ink-50', `hsl(${surfaceHue} ${Math.round(15 * tintScale)}% 8%)`)
+    root.style.setProperty('--color-ink-800', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 93.5%)`)
+    root.style.setProperty('--color-ink-700', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 88.5%)`)
+    root.style.setProperty('--color-ink-600', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 78%)`)
+    root.style.setProperty('--color-ink-500', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 52%)`)
+    root.style.setProperty('--color-ink-400', `hsl(${surfaceHue} ${Math.round(8 * tintScale)}% 40%)`)
+    root.style.setProperty('--color-ink-300', `hsl(${surfaceHue} ${Math.round(10 * tintScale)}% 30%)`)
+    root.style.setProperty('--color-ink-200', `hsl(${surfaceHue} ${Math.round(12 * tintScale)}% 20%)`)
+    root.style.setProperty('--color-ink-100', `hsl(${surfaceHue} ${Math.round(14 * tintScale)}% 12%)`)
+    root.style.setProperty('--color-ink-50', `hsl(${surfaceHue} ${Math.round(16 * tintScale)}% 7%)`)
   }
 
   const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-  if (metaTheme) metaTheme.content = resolved === 'light' ? '#f4f6f5' : '#0f1412'
+  if (metaTheme) metaTheme.content = resolved === 'light' ? '#f5f6f8' : '#101216'
 
   const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (favicon) {

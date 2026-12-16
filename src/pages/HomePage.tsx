@@ -7,15 +7,20 @@ import type { Connection, ConnectionGroup, DataSourceTree } from '../api/types'
 import { useSession } from '../auth/useAuth'
 import { AppShell } from '../components/AppShell'
 import {
+  ActivityIcon,
   AlertTriangleIcon,
   ChevronRightIcon,
+  ChevronsUpDownIcon,
   FolderIcon,
   LayersIcon,
+  MonitorIcon,
   RefreshIcon,
   SearchIcon,
+  ServerIcon,
   XIcon,
 } from '../components/Icons'
 import { ProtocolBadge, ProtocolIcon } from '../components/ProtocolBadge'
+import { useBranding } from '../lib/branding'
 import { clientPath, ClientTypes } from '../lib/clientIdentifier'
 import { formatRelative, protocolLabel } from '../lib/format'
 import { usePreferences } from '../lib/preferences'
@@ -25,6 +30,35 @@ interface FilteredGroup {
   group: ConnectionGroup
   connections: Connection[]
   children: FilteredGroup[]
+}
+
+interface TreeStats {
+  totalTargets: number
+  totalGroups: number
+  activeSessions: number
+  protocolCounts: Record<string, number>
+  groupKeys: string[]
+}
+
+function collectStats(dataSource: string, group: ConnectionGroup, acc: TreeStats, isRoot = false) {
+  if (!isRoot) {
+    acc.totalGroups += 1
+    acc.groupKeys.push(`${dataSource}:${group.identifier}`)
+    if (group.type === 'BALANCING') {
+      acc.totalTargets += 1
+      acc.activeSessions += group.activeConnections ?? 0
+      acc.protocolCounts.balancing = (acc.protocolCounts.balancing ?? 0) + 1
+    }
+  }
+  for (const c of group.childConnections ?? []) {
+    acc.totalTargets += 1
+    acc.activeSessions += c.activeConnections ?? 0
+    const p = c.protocol.toLowerCase()
+    acc.protocolCounts[p] = (acc.protocolCounts[p] ?? 0) + 1
+  }
+  for (const g of group.childConnectionGroups ?? []) {
+    collectStats(dataSource, g, acc, false)
+  }
 }
 
 function filterGroup(group: ConnectionGroup, query: string, protocol: string | null): FilteredGroup | null {
@@ -56,12 +90,6 @@ function filterGroup(group: ConnectionGroup, query: string, protocol: string | n
   return null
 }
 
-function collectProtocols(group: ConnectionGroup, acc: Set<string>) {
-  if (group.type === 'BALANCING') acc.add('balancing')
-  for (const c of group.childConnections ?? []) acc.add(c.protocol.toLowerCase())
-  for (const g of group.childConnectionGroups ?? []) collectProtocols(g, acc)
-}
-
 function countEntries(node: FilteredGroup): number {
   let n = node.connections.length
   if (node.group.type === 'BALANCING') n += 1
@@ -71,6 +99,7 @@ function countEntries(node: FilteredGroup): number {
 
 export function HomePage() {
   const session = useSession()
+  const branding = useBranding()
   const prefs = usePreferences()
   const recents = useRecentConnections(session.username)
   const [search, setSearch] = useState('')
@@ -79,8 +108,8 @@ export function HomePage() {
   const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    document.title = 'Connections · Guacamole'
-  }, [])
+    document.title = `Connections · ${branding.appName || 'Guacamole'}`
+  }, [branding.appName])
 
   // Press "/" anywhere outside an input to focus the search bar.
   useEffect(() => {
@@ -111,11 +140,22 @@ export function HomePage() {
     staleTime: 15_000,
   })
 
-  const availableProtocols = useMemo(() => {
-    const set = new Set<string>()
-    for (const tree of trees) collectProtocols(tree.root, set)
-    return Array.from(set).sort()
+  const stats = useMemo<TreeStats>(() => {
+    const acc: TreeStats = {
+      totalTargets: 0,
+      totalGroups: 0,
+      activeSessions: 0,
+      protocolCounts: {},
+      groupKeys: [],
+    }
+    for (const tree of trees) collectStats(tree.dataSource, tree.root, acc, true)
+    return acc
   }, [trees])
+
+  const availableProtocols = useMemo(
+    () => Object.keys(stats.protocolCounts).sort(),
+    [stats.protocolCounts],
+  )
 
   const filteredTrees = useMemo(() => {
     return trees
@@ -135,83 +175,186 @@ export function HomePage() {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
+  const allCollapsed =
+    stats.groupKeys.length > 0 && stats.groupKeys.every((k) => Boolean(collapsed[k]))
+
+  const toggleAllGroups = () => {
+    if (allCollapsed) {
+      setCollapsed({})
+    } else {
+      setCollapsed(Object.fromEntries(stats.groupKeys.map((k) => [k, true])))
+    }
+  }
+
   const showMultipleDataSources = trees.filter((t) => hasContent(t.root)).length > 1
 
   return (
     <AppShell>
-      <div className="space-y-8 animate-[fade-in_200ms_ease-out]">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="space-y-6 animate-[fade-in_180ms_ease-out]">
+        {/* Page Header */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-ink-50">Connections</h1>
-            <p className="mt-1 text-sm text-ink-400">
-              Select a host or balancing pool to open a remote session.
+            <h1 className="text-xl font-semibold tracking-tight text-ink-50">Connections</h1>
+            <p className="mt-0.5 text-xs text-ink-400">
+              Select an authorized server, workstation, or load-balancing pool to initiate a remote session.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            className="inline-flex items-center gap-2 self-start sm:self-auto rounded-xl bg-ink-850 px-3.5 py-2 text-xs font-medium text-ink-200 ring-1 ring-white/8 transition-colors hover:bg-ink-800 hover:text-ink-50 disabled:opacity-50"
-          >
-            <RefreshIcon className={clsx('w-3.5 h-3.5', isFetching && 'animate-spin')} />
-            Refresh
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <Link
+              to="/sessions"
+              className="inline-flex items-center gap-2 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline transition-colors hover:bg-ink-800 hover:text-ink-50"
+            >
+              <ActivityIcon className="w-3.5 h-3.5 text-ink-400" />
+              <span>Active Sessions</span>
+              {stats.activeSessions > 0 && (
+                <span className="rounded-full bg-avocado-500/18 px-1.5 py-0.5 font-mono text-[0.65rem] font-semibold tabular-nums text-avocado-300">
+                  {stats.activeSessions}
+                </span>
+              )}
+            </Link>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline transition-colors hover:bg-ink-800 hover:text-ink-50 disabled:opacity-50"
+            >
+              <RefreshIcon className={clsx('w-3.5 h-3.5 text-ink-400', isFetching && 'animate-spin')} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Enterprise KPI Overview Strip */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="kpi-card">
+            <div className="flex items-center justify-between text-ink-400">
+              <span className="text-[0.6875rem] font-medium uppercase tracking-wider">Targets</span>
+              <ServerIcon className="w-3.5 h-3.5 text-ink-500" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-semibold tracking-tight tabular-nums text-ink-50">
+                {isLoading ? '—' : stats.totalTargets}
+              </span>
+              <span className="text-[0.6875rem] text-ink-500">authorized</span>
+            </div>
+          </div>
+
+          <Link to="/sessions" className="kpi-card hover:border-avocado-500/35 group">
+            <div className="flex items-center justify-between text-ink-400">
+              <span className="text-[0.6875rem] font-medium uppercase tracking-wider">
+                Active Sessions
+              </span>
+              <ActivityIcon
+                className={clsx(
+                  'w-3.5 h-3.5',
+                  stats.activeSessions > 0 ? 'text-avocado-400' : 'text-ink-500',
+                )}
+              />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-semibold tracking-tight tabular-nums text-ink-50">
+                {isLoading ? '—' : stats.activeSessions}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-500 group-hover:text-avocado-400 transition-colors">
+                {stats.activeSessions > 0 && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-avocado-400" />
+                )}
+                {stats.activeSessions > 0 ? 'live now' : 'idle'}
+              </span>
+            </div>
+          </Link>
+
+          <div className="kpi-card">
+            <div className="flex items-center justify-between text-ink-400">
+              <span className="text-[0.6875rem] font-medium uppercase tracking-wider">Groups</span>
+              <FolderIcon className="w-3.5 h-3.5 text-ink-500" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-semibold tracking-tight tabular-nums text-ink-50">
+                {isLoading ? '—' : stats.totalGroups}
+              </span>
+              <span className="text-[0.6875rem] text-ink-500">folders &amp; pools</span>
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div className="flex items-center justify-between text-ink-400">
+              <span className="text-[0.6875rem] font-medium uppercase tracking-wider">Protocols</span>
+              <MonitorIcon className="w-3.5 h-3.5 text-ink-500" />
+            </div>
+            <div className="mt-2 flex items-center gap-1.5 flex-wrap min-h-8">
+              {isLoading ? (
+                <span className="text-2xl font-semibold tabular-nums text-ink-50">—</span>
+              ) : availableProtocols.length === 0 ? (
+                <span className="text-xs text-ink-500">None</span>
+              ) : (
+                availableProtocols.slice(0, 4).map((p) => (
+                  <ProtocolBadge key={p} protocol={p} />
+                ))
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Recent connections */}
         {prefs.showRecentConnections && recents.length > 0 && !search && !protocolFilter && (
           <section aria-labelledby="recent-heading">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-2.5 flex items-center justify-between">
               <h2 id="recent-heading" className="eyebrow">
-                Recent connections
+                Recent Sessions
               </h2>
-              <span className="text-xs text-ink-500">{recents.length} saved locally</span>
+              <span className="text-[0.6875rem] font-mono tabular-nums text-ink-500">
+                {Math.min(recents.length, prefs.numberOfRecentConnections)} of {recents.length}
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {recents.slice(0, prefs.numberOfRecentConnections).map((item) => (
                 <div
                   key={item.key}
-                  className="group relative surface overflow-hidden ring-1 ring-white/7 transition-all hover:ring-avocado-500/40"
+                  className="group relative surface overflow-hidden transition-colors hover:border-avocado-500/40"
                 >
                   <Link
                     to={clientPath(item.identifier)}
                     className="block focus-visible:outline-none"
                   >
-                    <div className="relative h-28 w-full overflow-hidden bg-ink-950 border-b hairline flex items-center justify-center">
+                    <div className="relative h-24 w-full overflow-hidden bg-ink-950 border-b hairline flex items-center justify-center">
                       {item.thumbnail ? (
                         <img
                           src={item.thumbnail}
                           alt=""
-                          className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
+                          className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
                         />
                       ) : (
                         <ProtocolIcon
                           protocol={item.protocol}
-                          className="w-8 h-8 text-ink-600 transition-colors group-hover:text-avocado-400"
+                          className="w-7 h-7 text-ink-600 transition-colors group-hover:text-avocado-400"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-ink-950/70 via-transparent to-transparent" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
                       <ProtocolBadge
                         protocol={item.protocol}
-                        className="absolute bottom-2 left-2.5"
+                        className="absolute bottom-2 left-2"
                       />
                     </div>
-                    <div className="px-3.5 py-2.5">
-                      <div className="truncate text-sm font-medium text-ink-100 group-hover:text-ink-50">
-                        {item.name}
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-ink-100 group-hover:text-ink-50">
+                          {item.name}
+                        </div>
+                        <div className="mt-0.5 text-[0.6875rem] text-ink-400">
+                          {formatRelative(item.lastUsed)}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-xs text-ink-400">
-                        {formatRelative(item.lastUsed)}
-                      </div>
+                      <ChevronRightIcon className="w-3.5 h-3.5 shrink-0 text-ink-500 transition-transform group-hover:translate-x-0.5 group-hover:text-avocado-400" />
                     </div>
                   </Link>
                   <button
                     type="button"
                     aria-label={`Remove ${item.name} from recent`}
                     onClick={() => removeRecent(session.username, item.key)}
-                    className="absolute top-2 right-2 rounded-lg bg-ink-950/75 p-1 text-ink-400 opacity-0 backdrop-blur-sm transition-opacity hover:text-ink-100 group-hover:opacity-100 focus-visible:opacity-100"
+                    className="absolute top-2 right-2 rounded-md bg-ink-950/80 p-1 text-ink-300 opacity-0 backdrop-blur-xs transition-opacity hover:text-ink-50 group-hover:opacity-100 focus-visible:opacity-100"
                   >
-                    <XIcon className="w-3.5 h-3.5" />
+                    <XIcon className="w-3 h-3" />
                   </button>
                 </div>
               ))}
@@ -219,77 +362,99 @@ export function HomePage() {
           </section>
         )}
 
-        {/* Search & protocol filter bar */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative flex-1 max-w-md">
-            <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-400" />
-            <input
-              ref={searchRef}
-              id="connection-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter connections… (press /)"
-              aria-label="Filter connections"
-              className="field pl-10 pr-9 py-2 text-sm"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-ink-400 hover:text-ink-100"
-              >
-                <XIcon className="w-3.5 h-3.5" />
-              </button>
-            )}
+        {/* Directory Section */}
+        <section aria-labelledby="all-connections-heading" className="space-y-3">
+          {/* Toolbar */}
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="relative flex-1 max-w-md">
+              <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-400" />
+              <input
+                ref={searchRef}
+                id="connection-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by hostname, group, or protocol…"
+                aria-label="Filter connections"
+                className="field pl-9 pr-10 py-1.5 text-xs"
+              />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-ink-400 hover:text-ink-100"
+                >
+                  <XIcon className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <kbd className="kbd pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2">
+                  /
+                </kbd>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {availableProtocols.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by protocol">
+                  <FilterChip
+                    active={protocolFilter === null}
+                    onClick={() => setProtocolFilter(null)}
+                    count={stats.totalTargets}
+                  >
+                    All
+                  </FilterChip>
+                  {availableProtocols.map((p) => (
+                    <FilterChip
+                      key={p}
+                      active={protocolFilter === p}
+                      onClick={() => setProtocolFilter((cur) => (cur === p ? null : p))}
+                      count={stats.protocolCounts[p]}
+                    >
+                      {p === 'balancing' ? 'Pools' : protocolLabel(p)}
+                    </FilterChip>
+                  ))}
+                </div>
+              )}
+
+              {stats.groupKeys.length > 0 && !search && !protocolFilter && (
+                <button
+                  type="button"
+                  onClick={toggleAllGroups}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-2.5 py-1.5 text-xs font-medium text-ink-300 border hairline hover:bg-ink-800 hover:text-ink-100 transition-colors"
+                >
+                  <ChevronsUpDownIcon className="w-3.5 h-3.5 text-ink-400" />
+                  <span>{allCollapsed ? 'Expand all' : 'Collapse all'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {availableProtocols.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by protocol">
-              <FilterChip active={protocolFilter === null} onClick={() => setProtocolFilter(null)}>
-                All
-              </FilterChip>
-              {availableProtocols.map((p) => (
-                <FilterChip
-                  key={p}
-                  active={protocolFilter === p}
-                  onClick={() => setProtocolFilter((cur) => (cur === p ? null : p))}
-                >
-                  {p === 'balancing' ? 'Pools' : protocolLabel(p)}
-                </FilterChip>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* All connections tree */}
-        <section aria-labelledby="all-connections-heading">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center justify-between">
             <h2 id="all-connections-heading" className="eyebrow">
-              All connections
+              Target Directory
             </h2>
             {!isLoading && !isError && (
-              <span className="text-xs text-ink-500">
+              <span className="text-[0.6875rem] font-mono tabular-nums text-ink-500">
                 {totalVisible} {totalVisible === 1 ? 'target' : 'targets'}
               </span>
             )}
           </div>
 
           {isLoading ? (
-            <div className="surface divide-y hairline ring-1 ring-white/7">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="flex items-center justify-between px-4 py-3.5">
+            <div className="surface divide-y hairline">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="flex items-center justify-between px-4 py-3">
                   <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded-lg bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
-                    <div className="h-4 w-44 rounded bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+                    <div className="h-7 w-7 rounded-md bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+                    <div className="h-3.5 w-48 rounded bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
                   </div>
-                  <div className="h-5 w-14 rounded-md bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+                  <div className="h-5 w-14 rounded bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
                 </div>
               ))}
             </div>
           ) : isError ? (
-            <div className="surface p-6 ring-1 ring-danger-500/25 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="surface p-5 border-danger-500/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex items-start gap-3">
                 <AlertTriangleIcon className="w-5 h-5 text-danger-400 shrink-0 mt-0.5" />
                 <div>
@@ -302,20 +467,20 @@ export function HomePage() {
               <button
                 type="button"
                 onClick={() => void refetch()}
-                className="rounded-xl bg-ink-800 px-3.5 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/10 hover:bg-ink-700"
+                className="rounded-lg bg-ink-800 px-3.5 py-1.5 text-xs font-medium text-ink-100 border hairline hover:bg-ink-700"
               >
                 Try again
               </button>
             </div>
           ) : filteredTrees.length === 0 ? (
-            <div className="surface px-6 py-12 text-center ring-1 ring-white/7">
+            <div className="surface px-6 py-12 text-center">
               <p className="text-sm font-medium text-ink-200">
                 {search || protocolFilter ? 'No connections match your filter.' : 'No connections available.'}
               </p>
               <p className="mt-1 text-xs text-ink-400">
                 {search || protocolFilter
                   ? 'Try clearing the search query or protocol filter.'
-                  : 'Ask your Guacamole administrator to grant access to a connection.'}
+                  : 'Contact your administrator to request access to remote targets.'}
               </p>
               {(search || protocolFilter) && (
                 <button
@@ -324,7 +489,7 @@ export function HomePage() {
                     setSearch('')
                     setProtocolFilter(null)
                   }}
-                  className="mt-4 rounded-xl bg-ink-800 px-3.5 py-1.5 text-xs font-medium text-ink-200 ring-1 ring-white/10 hover:bg-ink-700"
+                  className="mt-4 rounded-lg bg-ink-800 px-3.5 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-700"
                 >
                   Clear filters
                 </button>
@@ -333,12 +498,21 @@ export function HomePage() {
           ) : (
             <div className="space-y-4">
               {filteredTrees.map(({ dataSource, tree }) => (
-                <div key={dataSource} className="surface overflow-hidden ring-1 ring-white/7">
+                <div key={dataSource} className="surface overflow-hidden">
                   {showMultipleDataSources && (
-                    <div className="border-b hairline bg-ink-800/40 px-4 py-2 font-mono text-[0.6875rem] uppercase tracking-wider text-ink-400">
-                      {dataSource}
+                    <div className="border-b hairline bg-ink-900/60 px-4 py-1.5 font-mono text-[0.6875rem] uppercase tracking-wider text-ink-400">
+                      Data Source: {dataSource}
                     </div>
                   )}
+
+                  {/* Column header strip */}
+                  <div className="hidden sm:grid sm:grid-cols-12 items-center gap-4 border-b hairline bg-ink-900/45 px-4 py-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-500">
+                    <div className="col-span-6">Target</div>
+                    <div className="col-span-2">Last Active</div>
+                    <div className="col-span-2">Status</div>
+                    <div className="col-span-2 text-right">Protocol</div>
+                  </div>
+
                   <div className="divide-y hairline">
                     {tree.connections.map((conn) => (
                       <ConnectionRow key={`c-${conn.identifier}`} dataSource={dataSource} connection={conn} depth={0} />
@@ -372,10 +546,12 @@ function hasContent(root: ConnectionGroup): boolean {
 function FilterChip({
   active,
   onClick,
+  count,
   children,
 }: {
   active: boolean
   onClick: () => void
+  count?: number
   children: React.ReactNode
 }) {
   return (
@@ -383,13 +559,23 @@ function FilterChip({
       type="button"
       onClick={onClick}
       className={clsx(
-        'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
         active
-          ? 'bg-avocado-500/20 text-avocado-300 ring-1 ring-avocado-500/40'
-          : 'bg-ink-850 text-ink-300 ring-1 ring-white/7 hover:bg-ink-800 hover:text-ink-100',
+          ? 'bg-avocado-500/15 text-avocado-300 ring-1 ring-inset ring-avocado-500/35'
+          : 'bg-ink-850 text-ink-300 border hairline hover:bg-ink-800 hover:text-ink-100',
       )}
     >
-      {children}
+      <span>{children}</span>
+      {count !== undefined && (
+        <span
+          className={clsx(
+            'font-mono text-[0.65rem] tabular-nums',
+            active ? 'text-avocado-300/80' : 'text-ink-500',
+          )}
+        >
+          {count}
+        </span>
+      )}
     </button>
   )
 }
@@ -413,32 +599,48 @@ function ConnectionRow({
   return (
     <Link
       to={path}
-      style={{ paddingLeft: `${16 + depth * 24}px` }}
-      className="group flex items-center justify-between gap-4 pr-4 py-3 transition-colors hover:bg-ink-800/75"
+      className="group grid grid-cols-12 items-center gap-3 sm:gap-4 px-4 py-2.5 transition-colors hover:bg-ink-800/60"
     >
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-ink-800 text-ink-300 ring-1 ring-white/7 transition-colors group-hover:bg-avocado-900/80 group-hover:text-avocado-300 group-hover:ring-avocado-600/40">
-          <ProtocolIcon protocol={connection.protocol} className="w-4 h-4" />
+      <div
+        className="col-span-8 sm:col-span-6 flex min-w-0 items-center gap-2.5"
+        style={{ paddingLeft: `${depth * 20}px` }}
+      >
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-ink-900 text-ink-300 border hairline transition-colors group-hover:border-avocado-500/40 group-hover:text-avocado-400">
+          <ProtocolIcon protocol={connection.protocol} className="w-3.5 h-3.5" />
         </span>
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium text-ink-100 group-hover:text-ink-50">
+          <div className="truncate text-[0.8125rem] font-medium text-ink-100 group-hover:text-ink-50">
             {connection.name}
           </div>
-          {connection.lastActive ? (
-            <div className="text-xs text-ink-500">Last active {formatRelative(connection.lastActive)}</div>
-          ) : null}
+          {connection.lastActive && (
+            <div className="sm:hidden text-[0.6875rem] text-ink-500">
+              {formatRelative(connection.lastActive)}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-3">
-        {active > 0 && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-avocado-900/70 px-2 py-0.5 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-avocado-600/40">
+      <div className="hidden sm:block sm:col-span-2 text-xs text-ink-400 truncate">
+        {connection.lastActive ? formatRelative(connection.lastActive) : '—'}
+      </div>
+
+      <div className="hidden sm:block sm:col-span-2">
+        {active > 0 ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-avocado-500/15 px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
             <span className="h-1.5 w-1.5 rounded-full bg-avocado-400" />
             {active} active
           </span>
+        ) : (
+          <span className="text-xs text-ink-500">Ready</span>
+        )}
+      </div>
+
+      <div className="col-span-4 sm:col-span-2 flex items-center justify-end gap-2">
+        {active > 0 && (
+          <span className="sm:hidden h-2 w-2 rounded-full bg-avocado-400" title={`${active} active`} />
         )}
         <ProtocolBadge protocol={connection.protocol} />
-        <ChevronRightIcon className="w-4 h-4 text-ink-600 transition-transform group-hover:translate-x-0.5 group-hover:text-ink-300" />
+        <ChevronRightIcon className="w-3.5 h-3.5 text-ink-600 transition-transform group-hover:translate-x-0.5 group-hover:text-avocado-400" />
       </div>
     </Link>
   )
@@ -468,17 +670,19 @@ function GroupBranch({
   return (
     <div>
       <div
-        style={{ paddingLeft: `${12 + depth * 24}px` }}
-        className="flex items-center justify-between gap-3 pr-4 py-2.5 bg-ink-800/25 hover:bg-ink-800/55 transition-colors"
+        className="flex items-center justify-between gap-3 px-4 py-2 bg-ink-900/35 hover:bg-ink-800/45 transition-colors"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          className="flex min-w-0 flex-1 items-center gap-2"
+          style={{ paddingLeft: `${depth * 20}px` }}
+        >
           {hasChildren ? (
             <button
               type="button"
               onClick={() => onToggle(key)}
               aria-expanded={isOpen}
               aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${node.group.name}`}
-              className="rounded-md p-1 text-ink-400 hover:bg-ink-700/70 hover:text-ink-100"
+              className="rounded p-1 text-ink-400 hover:bg-ink-700/70 hover:text-ink-100"
             >
               <ChevronRightIcon className={clsx('w-3.5 h-3.5 transition-transform', isOpen && 'rotate-90')} />
             </button>
@@ -495,10 +699,10 @@ function GroupBranch({
               })}
               className="group flex min-w-0 flex-1 items-center gap-2.5 py-0.5"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-950/70 text-amber-300 ring-1 ring-amber-400/25">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md proto-badge-balancing">
                 <LayersIcon className="w-3.5 h-3.5" />
               </span>
-              <span className="truncate text-sm font-medium text-ink-100 group-hover:text-avocado-300 transition-colors">
+              <span className="truncate text-[0.8125rem] font-medium text-ink-100 group-hover:text-avocado-300 transition-colors">
                 {node.group.name}
               </span>
             </Link>
@@ -506,18 +710,20 @@ function GroupBranch({
             <button
               type="button"
               onClick={() => onToggle(key)}
-              className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
+              className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
             >
               <FolderIcon className="w-4 h-4 shrink-0 text-ink-400" />
-              <span className="truncate text-sm font-medium text-ink-200">{node.group.name}</span>
-              <span className="text-xs text-ink-500">({node.connections.length + node.children.length})</span>
+              <span className="truncate text-[0.8125rem] font-semibold text-ink-200">{node.group.name}</span>
+              <span className="font-mono text-[0.6875rem] tabular-nums text-ink-500">
+                {node.connections.length + node.children.length}
+              </span>
             </button>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           {active > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-avocado-900/70 px-2 py-0.5 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-avocado-600/40">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-avocado-500/15 px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
               <span className="h-1.5 w-1.5 rounded-full bg-avocado-400" />
               {active} active
             </span>
@@ -532,7 +738,7 @@ function GroupBranch({
               className="inline-flex items-center gap-2"
             >
               <ProtocolBadge protocol="balancing" />
-              <span className="rounded-lg bg-avocado-500/15 px-2.5 py-1 text-xs font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-avocado-500/25 transition-colors">
+              <span className="rounded-md bg-avocado-500/15 px-2.5 py-1 text-xs font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/30 hover:bg-avocado-500/25 transition-colors">
                 Connect
               </span>
             </Link>

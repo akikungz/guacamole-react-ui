@@ -398,8 +398,8 @@ export function BrandingTab({ isAdmin = true }: { isAdmin?: boolean }) {
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-ink-950/70 p-1 ring-1 ring-white/7">
                   {(
                     [
+                      { id: 'neutral', label: 'Neutral Slate' },
                       { id: 'tinted', label: 'Accent-tinted' },
-                      { id: 'neutral', label: 'Pure neutral' },
                     ] as Array<{ id: SurfaceTint; label: string }>
                   ).map((opt) => (
                     <button
@@ -464,38 +464,54 @@ export function BrandingTab({ isAdmin = true }: { isAdmin?: boolean }) {
 
         {/* Right col: Live Brand Preview */}
         <div className="space-y-4">
-          <div className="surface p-5 ring-1 ring-white/7 space-y-4 sticky top-20">
+          <div className="surface p-5 space-y-4 sticky top-20">
             <h3 className="eyebrow">Live login preview</h3>
-            <div className="rounded-xl bg-ink-900 p-5 ring-1 ring-white/8 text-center space-y-3">
-              <div className="flex justify-center">
-                <BrandMark className="w-11 h-11" />
+            <div className="overflow-hidden rounded-lg bg-ink-900 border hairline">
+              <div className="grid grid-cols-5">
+                <div className="col-span-2 bg-ink-950 border-r hairline enterprise-grid-bg p-3 flex flex-col justify-between gap-4">
+                  <div className="flex items-center gap-1.5">
+                    <BrandMark className="w-6 h-6" />
+                    <div className="min-w-0">
+                      <div className="truncate text-[0.65rem] font-semibold text-ink-50">
+                        {branding.appName || 'Guacamole'}
+                      </div>
+                      <div className="truncate text-[0.55rem] text-ink-400">
+                        {branding.tagline || 'Enterprise Gateway'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-14 rounded-full bg-ink-700" />
+                    <div className="h-1 w-10 rounded-full bg-ink-800" />
+                  </div>
+                </div>
+                <div className="col-span-3 p-3.5 space-y-2.5 text-left">
+                  <div>
+                    <div className="text-[0.6875rem] font-semibold text-ink-50">Sign in</div>
+                    <div className="text-[0.55rem] text-ink-400 truncate">
+                      {branding.appName || 'Guacamole'} workspace
+                    </div>
+                  </div>
+                  {branding.loginMessage && (
+                    <div className="rounded bg-ink-850 px-2 py-1 text-[0.58rem] text-ink-300 border hairline line-clamp-2">
+                      {branding.loginMessage}
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <div className="h-5 rounded bg-ink-950/80 border hairline" />
+                    <div className="h-5 rounded bg-ink-950/80 border hairline" />
+                    <div className="rounded bg-avocado-500 py-1 text-center text-[0.625rem] font-semibold">
+                      Sign in
+                    </div>
+                  </div>
+                  {branding.footerText && (
+                    <p className="truncate text-[0.55rem] text-ink-400">{branding.footerText}</p>
+                  )}
+                </div>
               </div>
-              <div>
-                <div className="text-base font-semibold text-ink-50">
-                  {branding.appName || 'Guacamole'}
-                </div>
-                <div className="text-xs text-ink-400">
-                  {branding.tagline || 'Remote Desktop Gateway'}
-                </div>
-              </div>
-              {branding.loginMessage && (
-                <div className="rounded-lg bg-ink-850 px-3 py-2 text-[0.6875rem] text-ink-300 ring-1 ring-white/8 text-left">
-                  {branding.loginMessage}
-                </div>
-              )}
-              <div className="space-y-2 pt-1 text-left">
-                <div className="h-7 rounded-lg bg-ink-950/80 ring-1 ring-white/8" />
-                <div className="h-7 rounded-lg bg-ink-950/80 ring-1 ring-white/8" />
-                <div className="rounded-lg bg-avocado-500 py-1.5 text-center text-xs font-semibold text-ink-950">
-                  Sign in
-                </div>
-              </div>
-              {branding.footerText && (
-                <p className="pt-1 text-[0.6875rem] text-ink-400">{branding.footerText}</p>
-              )}
             </div>
 
-            <div className="rounded-xl bg-ink-950/60 p-3.5 ring-1 ring-white/7 text-[0.6875rem] text-ink-400 space-y-1.5">
+            <div className="rounded-lg bg-ink-950/60 p-3.5 border hairline text-[0.6875rem] text-ink-400 space-y-1.5">
               <div className="font-semibold text-ink-200">Storage backend</div>
               <p className="leading-relaxed">
                 {meta.source === 'api'
