@@ -6,6 +6,7 @@ use crate::{
     auth::AdminUser,
     error::ApiResult,
     models::{BrandingResponse, UpdateBrandingRequest},
+    routes::audit::record_audit_event,
     state::AppState,
 };
 
@@ -114,6 +115,17 @@ pub async fn update_branding(
     .fetch_one(&state.db)
     .await?;
 
+    record_audit_event(
+        &state.db,
+        "BRANDING_UPDATED",
+        &user.username,
+        "branding",
+        &row.app_name,
+        "Updated organization branding & theme",
+        serde_json::json!({ "themeMode": row.theme_mode, "accentColor": row.accent_color }),
+    )
+    .await;
+
     tracing::info!(user = %user.username, app_name = %row.app_name, "Updated organization branding");
     Ok(Json(row.into()))
 }
@@ -145,6 +157,17 @@ pub async fn reset_branding(
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
+
+    record_audit_event(
+        &state.db,
+        "BRANDING_RESET",
+        &user.username,
+        "branding",
+        &row.app_name,
+        "Reset organization branding to defaults",
+        serde_json::json!({}),
+    )
+    .await;
 
     tracing::info!(user = %user.username, "Reset organization branding to defaults");
     Ok(Json(row.into()))

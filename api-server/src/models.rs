@@ -291,8 +291,14 @@ pub struct SecurityPolicyResponse {
     pub watermark_font_size: String,
     pub show_recording_indicator: bool,
     pub enforce_recording: bool,
+    pub idle_timeout_minutes: i16,
+    pub require_access_reason: bool,
     pub updated_by: Option<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+fn default_idle_timeout() -> i16 {
+    30
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -307,6 +313,10 @@ pub struct UpdateSecurityPolicyRequest {
     pub watermark_angle: i16,
     pub watermark_font_size: String,
     pub show_recording_indicator: bool,
+    #[serde(default = "default_idle_timeout")]
+    pub idle_timeout_minutes: i16,
+    #[serde(default)]
+    pub require_access_reason: bool,
 }
 
 impl UpdateSecurityPolicyRequest {
@@ -340,6 +350,123 @@ impl UpdateSecurityPolicyRequest {
             return Err(ApiError::BadRequest(
                 "watermarkFontSize must be 'sm', 'md', or 'lg'.".into(),
             ));
+        }
+        if !(0..=480).contains(&self.idle_timeout_minutes) {
+            return Err(ApiError::BadRequest(
+                "idleTimeoutMinutes must be between 0 and 480.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ---- Favorite Connections ---------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteConnectionDto {
+    pub key: String,
+    pub identifier: ClientIdentifierDto,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertFavoriteRequest {
+    pub identifier: ClientIdentifierDto,
+    pub name: String,
+    pub protocol: Option<String>,
+}
+
+impl UpsertFavoriteRequest {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if !matches!(self.identifier.target_type.as_str(), "c" | "g" | "a") {
+            return Err(ApiError::BadRequest(
+                "identifier.type must be 'c', 'g', or 'a'.".into(),
+            ));
+        }
+        if self.identifier.id.trim().is_empty() || self.identifier.data_source.trim().is_empty() {
+            return Err(ApiError::BadRequest(
+                "identifier.id and identifier.dataSource are required.".into(),
+            ));
+        }
+        if self.name.trim().is_empty() || self.name.len() > 255 {
+            return Err(ApiError::BadRequest("name must be 1..255 characters.".into()));
+        }
+        Ok(())
+    }
+}
+
+// ---- Governance & Session Audit Events --------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEventDto {
+    pub id: String,
+    pub event_type: String,
+    pub actor: String,
+    pub target_type: String,
+    pub target_name: String,
+    pub reason: String,
+    pub detail: Value,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAccessLogRequest {
+    pub connection_name: String,
+    pub protocol: Option<String>,
+    pub ticket_id: Option<String>,
+    pub reason: String,
+}
+
+impl SessionAccessLogRequest {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if self.connection_name.trim().is_empty() || self.connection_name.len() > 255 {
+            return Err(ApiError::BadRequest("connectionName is required.".into()));
+        }
+        if self.reason.trim().is_empty() || self.reason.len() > 500 {
+            return Err(ApiError::BadRequest(
+                "Access reason must be between 1 and 500 characters.".into(),
+            ));
+        }
+        if let Some(t) = &self.ticket_id {
+            if t.len() > 80 {
+                return Err(ApiError::BadRequest("ticketId must be 80 characters or fewer.".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAuditEventRequest {
+    pub event_type: String,
+    #[serde(default)]
+    pub target_type: String,
+    #[serde(default)]
+    pub target_name: String,
+    #[serde(default)]
+    pub reason: String,
+    pub detail: Option<Value>,
+}
+
+impl CreateAuditEventRequest {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        let et = self.event_type.trim();
+        if et.is_empty()
+            || et.len() > 64
+            || !et.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(ApiError::BadRequest("Invalid eventType.".into()));
+        }
+        if self.reason.len() > 500 {
+            return Err(ApiError::BadRequest("reason must be 500 characters or fewer.".into()));
         }
         Ok(())
     }
@@ -393,6 +520,8 @@ mod tests {
             watermark_angle: -28,
             watermark_font_size: "md".into(),
             show_recording_indicator: true,
+            idle_timeout_minutes: 30,
+            require_access_reason: false,
         };
         assert!(valid.validate().is_ok());
 
@@ -401,6 +530,12 @@ mod tests {
             ..valid.clone()
         };
         assert!(invalid_opacity.validate().is_err());
+
+        let invalid_timeout = UpdateSecurityPolicyRequest {
+            idle_timeout_minutes: 999,
+            ..valid.clone()
+        };
+        assert!(invalid_timeout.validate().is_err());
 
         let invalid_density = UpdateSecurityPolicyRequest {
             watermark_density: "ultra".into(),

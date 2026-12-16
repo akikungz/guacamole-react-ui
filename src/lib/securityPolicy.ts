@@ -23,6 +23,10 @@ export interface SecurityPolicy {
   showRecordingIndicator: boolean
   /** Always true — session recording is enforced automatically on all connections. */
   enforceRecording: boolean
+  /** Disconnect idle remote sessions after N minutes (0 = disabled). */
+  idleTimeoutMinutes: number
+  /** Prompt users for an access justification / ticket ID before opening a session. */
+  requireAccessReason: boolean
 }
 
 export interface SecurityPolicyMeta {
@@ -41,6 +45,8 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   watermarkFontSize: 'md',
   showRecordingIndicator: true,
   enforceRecording: true,
+  idleTimeoutMinutes: 30,
+  requireAccessReason: false,
 }
 
 export const WATERMARK_TOKENS = [
@@ -84,6 +90,7 @@ function writeLocal(policy: SecurityPolicy) {
 function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
   const opacity = Number(raw.watermarkOpacity)
   const angle = Number(raw.watermarkAngle)
+  const timeout = Number(raw.idleTimeoutMinutes)
   return {
     watermarkEnabled: raw.watermarkEnabled ?? DEFAULT_SECURITY_POLICY.watermarkEnabled,
     watermarkText: raw.watermarkText ?? DEFAULT_SECURITY_POLICY.watermarkText,
@@ -109,6 +116,11 @@ function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
     showRecordingIndicator:
       raw.showRecordingIndicator ?? DEFAULT_SECURITY_POLICY.showRecordingIndicator,
     enforceRecording: true,
+    idleTimeoutMinutes: Number.isFinite(timeout)
+      ? Math.min(480, Math.max(0, Math.round(timeout)))
+      : DEFAULT_SECURITY_POLICY.idleTimeoutMinutes,
+    requireAccessReason:
+      raw.requireAccessReason ?? DEFAULT_SECURITY_POLICY.requireAccessReason,
   }
 }
 

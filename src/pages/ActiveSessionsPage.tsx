@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
+import { postAdminAuditEvent } from '../api/customApi'
 import {
   getActiveConnections,
   getAllConnectionTrees,
@@ -16,7 +17,9 @@ import {
   ExternalLinkIcon,
   PowerIcon,
   RefreshIcon,
+  SearchIcon,
   UsersIcon,
+  XIcon,
 } from '../components/Icons'
 import { ProtocolBadge } from '../components/ProtocolBadge'
 import { ACTIVE_SESSION_REFRESH_MS } from '../config'
@@ -41,6 +44,9 @@ export function ActiveSessionsPage() {
   const branding = useBranding()
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [search, setSearch] = useState('')
+  const [pendingKill, setPendingKill] = useState<EnrichedSession[] | null>(null)
+  const [killReason, setKillReason] = useState('')
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -100,7 +106,7 @@ export function ActiveSessionsPage() {
   }, [sessionsQuery.data, connectionLookup])
 
   const killMutation = useMutation({
-    mutationFn: async (items: EnrichedSession[]) => {
+    mutationFn: async ({ items, reason }: { items: EnrichedSession[]; reason?: string }) => {
       const byDs = new Map<string, string[]>()
       for (const item of items) {
         const arr = byDs.get(item.dataSource) ?? []
@@ -110,13 +116,45 @@ export function ActiveSessionsPage() {
       await Promise.all(
         Array.from(byDs.entries()).map(([ds, ids]) => killActiveConnections(ds, ids)),
       )
+      // Record forced session termination in the governance audit log (best-effort).
+      await Promise.allSettled(
+        items.map((item) =>
+          postAdminAuditEvent({
+            eventType: 'SESSION_TERMINATED',
+            targetType: 'session',
+            targetName: `${item.connection?.name ?? item.session.connectionIdentifier ?? 'Session'} (${item.session.username ?? 'unknown'})`,
+            reason: reason?.trim() || 'Force-disconnected from Active Sessions console',
+            detail: {
+              sessionId: item.session.identifier,
+              remoteHost: item.session.remoteHost,
+              sessionUser: item.session.username,
+            },
+          }),
+        ),
+      )
     },
     onSuccess: () => {
       setSelected(new Set())
+      setPendingKill(null)
+      setKillReason('')
       void queryClient.invalidateQueries({ queryKey: ['active-sessions'] })
+      void queryClient.invalidateQueries({ queryKey: ['sidebar-active-count'] })
       void queryClient.invalidateQueries({ queryKey: ['connection-trees'] })
+      void queryClient.invalidateQueries({ queryKey: ['governance-audit'] })
     },
   })
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return enriched
+    return enriched.filter((item) => {
+      const name = (item.connection?.name ?? '').toLowerCase()
+      const user = (item.session.username ?? '').toLowerCase()
+      const host = (item.session.remoteHost ?? '').toLowerCase()
+      const proto = (item.connection?.protocol ?? '').toLowerCase()
+      return name.includes(q) || user.includes(q) || host.includes(q) || proto.includes(q)
+    })
+  }, [enriched, search])
 
   const toggleOne = (key: string) => {
     setSelected((prev) => {
@@ -127,10 +165,10 @@ export function ActiveSessionsPage() {
     })
   }
 
-  const allSelected = enriched.length > 0 && enriched.every((e) => selected.has(e.key))
+  const allSelected = filtered.length > 0 && filtered.every((e) => selected.has(e.key))
   const toggleAll = () => {
     if (allSelected) setSelected(new Set())
-    else setSelected(new Set(enriched.map((e) => e.key)))
+    else setSelected(new Set(filtered.map((e) => e.key)))
   }
 
   const selectedItems = enriched.filter((e) => selected.has(e.key))
@@ -158,7 +196,7 @@ export function ActiveSessionsPage() {
               <button
                 type="button"
                 disabled={killMutation.isPending}
-                onClick={() => killMutation.mutate(selectedItems)}
+                onClick={() => setPendingKill(selectedItems)}
                 className="inline-flex items-center gap-2 rounded-lg bg-danger-900/90 px-3 py-1.5 text-xs font-semibold text-danger-400 ring-1 ring-danger-500/35 transition-colors hover:bg-danger-900 disabled:opacity-50"
               >
                 <PowerIcon className="w-3.5 h-3.5" />
@@ -230,6 +268,19 @@ export function ActiveSessionsPage() {
           </div>
         )}
 
+        {enriched.length > 0 && (
+          <div className="relative max-w-md">
+            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter active sessions by user, connection, or client IP…"
+              className="field pl-9 py-1.5 text-xs"
+            />
+          </div>
+        )}
+
         {sessionsQuery.isLoading ? (
           <div className="surface p-5 space-y-3">
             {[0, 1, 2].map((i) => (
@@ -279,7 +330,7 @@ export function ActiveSessionsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y hairline">
-                  {enriched.map((item) => {
+                  {filtered.map((item) => {
                     const isChecked = selected.has(item.key)
                     const start = item.session.startDate
                     return (
@@ -340,7 +391,7 @@ export function ActiveSessionsPage() {
                             <button
                               type="button"
                               disabled={killMutation.isPending}
-                              onClick={() => killMutation.mutate([item])}
+                              onClick={() => setPendingKill([item])}
                               className="inline-flex items-center gap-1.5 rounded-md bg-ink-800 px-2.5 py-1 text-xs font-medium text-danger-400 border hairline hover:bg-danger-900/70 transition-colors disabled:opacity-50"
                             >
                               <PowerIcon className="w-3.5 h-3.5" />
@@ -357,6 +408,86 @@ export function ActiveSessionsPage() {
           </div>
         )}
       </div>
+
+      {/* Confirmation dialog before terminating live sessions */}
+      {pendingKill && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs animate-[fade-in_140ms_ease-out]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !killMutation.isPending) setPendingKill(null)
+          }}
+        >
+          <div className="surface-float w-full max-w-md p-6 space-y-4 animate-[rise-in_160ms_ease-out]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-danger-900/80 text-danger-400 ring-1 ring-danger-500/30">
+                  <PowerIcon className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-semibold text-ink-50">
+                    Terminate {pendingKill.length === 1 ? 'live session' : `${pendingKill.length} live sessions`}?
+                  </h2>
+                  <p className="text-xs text-ink-400">
+                    Active users will be disconnected immediately.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingKill(null)}
+                className="rounded-lg p-1 text-ink-400 hover:bg-ink-700 hover:text-ink-100"
+              >
+                <XIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg bg-ink-950/70 p-2.5 border hairline max-h-32 overflow-y-auto space-y-1 text-xs">
+              {pendingKill.map((item) => (
+                <div key={item.key} className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-ink-100">
+                    {item.connection?.name ?? `Connection #${item.session.connectionIdentifier ?? '?'}`}
+                  </span>
+                  <span className="font-mono text-ink-400 shrink-0">{item.session.username}</span>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label htmlFor="kill-reason" className="block text-xs font-medium text-ink-300 mb-1.5">
+                Reason for audit log (optional)
+              </label>
+              <input
+                id="kill-reason"
+                type="text"
+                maxLength={300}
+                value={killReason}
+                onChange={(e) => setKillReason(e.target.value)}
+                placeholder="e.g. Unattended session or maintenance window"
+                className="field text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={killMutation.isPending}
+                onClick={() => setPendingKill(null)}
+                className="rounded-lg px-3.5 py-1.5 text-xs font-medium text-ink-300 hover:bg-ink-700/70"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={killMutation.isPending}
+                onClick={() => killMutation.mutate({ items: pendingKill, reason: killReason })}
+                className="rounded-lg bg-danger-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-danger-400 disabled:opacity-50"
+              >
+                {killMutation.isPending ? 'Disconnecting…' : 'Terminate session'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   )
 }

@@ -143,7 +143,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/recent",
             get(routes::recents::list_recent).put(routes::recents::upsert_recent),
         )
-        .route("/recent/{*key}", delete(routes::recents::delete_recent));
+        .route("/recent/{*key}", delete(routes::recents::delete_recent))
+        .route(
+            "/favorites",
+            get(routes::favorites::list_favorites).put(routes::favorites::upsert_favorite),
+        )
+        .route("/favorites/{*key}", delete(routes::favorites::delete_favorite))
+        .route(
+            "/audit/events",
+            get(routes::audit::list_audit_events).post(routes::audit::create_admin_audit_event),
+        )
+        .route("/audit/session-access", post(routes::audit::log_session_access));
 
     let app = Router::new()
         .nest("/custom-api", api_routes)

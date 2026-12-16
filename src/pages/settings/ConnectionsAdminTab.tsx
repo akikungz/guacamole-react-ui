@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   EditIcon,
+  ExternalLinkIcon,
   FolderIcon,
   LayersIcon,
   PlusIcon,
@@ -15,6 +16,7 @@ import {
   UploadIcon,
 } from '../../components/Icons'
 import { ProtocolBadge, ProtocolIcon } from '../../components/ProtocolBadge'
+import { clientPath, ClientTypes } from '../../lib/clientIdentifier'
 
 export function ConnectionsAdminTab({
   dataSource,
@@ -32,7 +34,6 @@ export function ConnectionsAdminTab({
   const sys = new Set(permissions?.systemPermissions ?? [])
   const canCreateConn = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION')
   const canCreateGroup = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION_GROUP')
-  const canCreateShare = sys.has('ADMINISTER') || sys.has('CREATE_SHARING_PROFILE')
 
   const root = treeQuery.data
 
@@ -113,7 +114,6 @@ export function ConnectionsAdminTab({
               depth={0}
               search={search}
               canCreateConn={canCreateConn}
-              canCreateShare={canCreateShare}
             />
           ))}
           {(root.childConnectionGroups ?? []).map((grp) => (
@@ -124,7 +124,6 @@ export function ConnectionsAdminTab({
               depth={0}
               search={search}
               canCreateConn={canCreateConn}
-              canCreateShare={canCreateShare}
             />
           ))}
         </div>
@@ -153,14 +152,12 @@ function AdminConnRow({
   depth,
   search,
   canCreateConn,
-  canCreateShare,
 }: {
   dataSource: string
   connection: Connection
   depth: number
   search: string
   canCreateConn: boolean
-  canCreateShare: boolean
 }) {
   const profiles = connection.sharingProfiles ?? []
   const selfOk = matches(connection.name, search) || matches(connection.protocol, search)
@@ -189,16 +186,18 @@ function AdminConnRow({
         </Link>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {canCreateShare && (
-            <Link
-              to={`/manage/${ds}/sharingProfiles/new?parent=${encodeURIComponent(connection.identifier)}`}
-              title="Add sharing profile"
-              className="inline-flex items-center gap-1 rounded-lg bg-ink-800 px-2 py-1 text-[0.6875rem] text-ink-300 hover:bg-ink-700 hover:text-ink-100"
-            >
-              <ShareIcon className="w-3 h-3" />
-              <span className="hidden sm:inline">Share profile</span>
-            </Link>
-          )}
+          <Link
+            to={clientPath({
+              id: connection.identifier,
+              type: ClientTypes.CONNECTION,
+              dataSource,
+            })}
+            title="Test / Connect now"
+            className="inline-flex items-center gap-1 rounded-md bg-avocado-500/12 px-2 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/25 hover:bg-avocado-500/22 transition-colors"
+          >
+            <ExternalLinkIcon className="w-3 h-3" />
+            <span>Connect</span>
+          </Link>
           {canCreateConn && (
             <Link
               to={`/manage/${ds}/connections/new?clone=${encodeURIComponent(connection.identifier)}`}
@@ -249,14 +248,12 @@ function AdminGroupRow({
   depth,
   search,
   canCreateConn,
-  canCreateShare,
 }: {
   dataSource: string
   group: ConnectionGroup
   depth: number
   search: string
   canCreateConn: boolean
-  canCreateShare: boolean
 }) {
   const [open, setOpen] = useState(true)
   if (!groupMatches(group, search)) return null
@@ -324,7 +321,6 @@ function AdminGroupRow({
               depth={depth + 1}
               search={matches(group.name, search) ? '' : search}
               canCreateConn={canCreateConn}
-              canCreateShare={canCreateShare}
             />
           ))}
           {(group.childConnectionGroups ?? []).map((child) => (
@@ -335,7 +331,6 @@ function AdminGroupRow({
               depth={depth + 1}
               search={matches(group.name, search) ? '' : search}
               canCreateConn={canCreateConn}
-              canCreateShare={canCreateShare}
             />
           ))}
         </div>

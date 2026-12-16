@@ -3,6 +3,7 @@ import { currentToken } from './http'
 import type { OrganizationBranding } from '../lib/branding'
 import type { ConnectionTemplate } from '../lib/connectionTemplates'
 import type { UserPreferences } from '../lib/preferences'
+import type { FavoriteConnection } from '../lib/favorites'
 import type { RecentConnection } from '../lib/recentConnections'
 import type { SecurityPolicy } from '../lib/securityPolicy'
 
@@ -194,4 +195,71 @@ export function putServerSecurityPolicy(policy: SecurityPolicy): Promise<ServerS
 
 export function deleteServerSecurityPolicy(): Promise<ServerSecurityPolicy> {
   return customRequest<ServerSecurityPolicy>('security-policy', { method: 'DELETE' })
+}
+
+// ---- Favorite Connections ---------------------------------------------------
+
+export function fetchServerFavorites(): Promise<FavoriteConnection[]> {
+  return customRequest<FavoriteConnection[]>('favorites')
+}
+
+export function putServerFavorite(entry: {
+  identifier: FavoriteConnection['identifier']
+  name: string
+  protocol?: string
+}): Promise<FavoriteConnection> {
+  return customRequest<FavoriteConnection>('favorites', { method: 'PUT', json: entry })
+}
+
+export function deleteServerFavorite(key: string): Promise<void> {
+  const encoded = key
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+  return customRequest<void>(`favorites/${encoded}`, { method: 'DELETE' })
+}
+
+// ---- Governance & Session Audit Log -----------------------------------------
+
+export interface AuditEvent {
+  id: string
+  eventType: string
+  actor: string
+  targetType: string
+  targetName: string
+  reason: string
+  detail: Record<string, unknown>
+  createdAt: number
+}
+
+export function fetchAuditEvents(params?: {
+  search?: string
+  eventType?: string
+  limit?: number
+}): Promise<AuditEvent[]> {
+  const qs = new URLSearchParams()
+  if (params?.search) qs.set('search', params.search)
+  if (params?.eventType) qs.set('eventType', params.eventType)
+  if (params?.limit) qs.set('limit', String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return customRequest<AuditEvent[]>(`audit/events${suffix}`)
+}
+
+export function postSessionAccessAudit(payload: {
+  connectionName: string
+  protocol?: string
+  ticketId?: string
+  reason: string
+}): Promise<AuditEvent> {
+  return customRequest<AuditEvent>('audit/session-access', { method: 'POST', json: payload })
+}
+
+export function postAdminAuditEvent(payload: {
+  eventType: string
+  targetType?: string
+  targetName?: string
+  reason?: string
+  detail?: Record<string, unknown>
+}): Promise<AuditEvent> {
+  return customRequest<AuditEvent>('audit/events', { method: 'POST', json: payload })
 }

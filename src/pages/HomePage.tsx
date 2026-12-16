@@ -11,17 +11,20 @@ import {
   AlertTriangleIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
+  ExternalLinkIcon,
   FolderIcon,
   LayersIcon,
   MonitorIcon,
   RefreshIcon,
   SearchIcon,
   ServerIcon,
+  StarIcon,
   XIcon,
 } from '../components/Icons'
 import { ProtocolBadge, ProtocolIcon } from '../components/ProtocolBadge'
 import { useBranding } from '../lib/branding'
 import { clientPath, ClientTypes } from '../lib/clientIdentifier'
+import { favoriteKey, toggleFavorite, useFavorites } from '../lib/favorites'
 import { formatRelative, protocolLabel } from '../lib/format'
 import { usePreferences } from '../lib/preferences'
 import { removeRecent, useRecentConnections } from '../lib/recentConnections'
@@ -102,6 +105,8 @@ export function HomePage() {
   const branding = useBranding()
   const prefs = usePreferences()
   const recents = useRecentConnections(session.username)
+  const favorites = useFavorites(session.username)
+  const favoriteKeys = useMemo(() => new Set(favorites.map((f) => f.key)), [favorites])
   const [search, setSearch] = useState('')
   const [protocolFilter, setProtocolFilter] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
@@ -295,6 +300,72 @@ export function HomePage() {
             </div>
           </div>
         </div>
+
+        {/* Pinned / Favorite targets */}
+        {favorites.length > 0 && !search && !protocolFilter && (
+          <section aria-labelledby="favorites-heading">
+            <div className="mb-2.5 flex items-center justify-between">
+              <h2 id="favorites-heading" className="eyebrow inline-flex items-center gap-1.5">
+                <StarIcon className="w-3.5 h-3.5 text-warn-400 fill-warn-400" />
+                Pinned Targets
+              </h2>
+              <span className="text-[0.6875rem] font-mono tabular-nums text-ink-500">
+                {favorites.length} pinned
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              {favorites.map((fav) => {
+                const href = clientPath(fav.identifier)
+                return (
+                  <div
+                    key={fav.key}
+                    className="group surface flex items-center justify-between gap-2 px-3 py-2.5 transition-colors hover:border-avocado-500/40"
+                  >
+                    <Link to={href} className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-ink-900 text-avocado-400 border hairline">
+                        <ProtocolIcon protocol={fav.protocol} className="w-3.5 h-3.5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-ink-100 group-hover:text-ink-50">
+                          {fav.name}
+                        </div>
+                        <div className="mt-0.5">
+                          <ProtocolBadge protocol={fav.protocol} />
+                        </div>
+                      </div>
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open in new tab"
+                        className="rounded p-1 text-ink-500 opacity-0 group-hover:opacity-100 hover:bg-ink-800 hover:text-ink-100 transition-all"
+                      >
+                        <ExternalLinkIcon className="w-3.5 h-3.5" />
+                      </a>
+                      <button
+                        type="button"
+                        title="Unpin target"
+                        aria-label={`Unpin ${fav.name}`}
+                        onClick={() =>
+                          toggleFavorite(session.username, {
+                            identifier: fav.identifier,
+                            name: fav.name,
+                            protocol: fav.protocol,
+                          })
+                        }
+                        className="rounded p-1 text-warn-400 hover:bg-ink-800 transition-colors"
+                      >
+                        <StarIcon className="w-3.5 h-3.5 fill-current" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Recent connections */}
         {prefs.showRecentConnections && recents.length > 0 && !search && !protocolFilter && (
@@ -515,7 +586,14 @@ export function HomePage() {
 
                   <div className="divide-y hairline">
                     {tree.connections.map((conn) => (
-                      <ConnectionRow key={`c-${conn.identifier}`} dataSource={dataSource} connection={conn} depth={0} />
+                      <ConnectionRow
+                        key={`c-${conn.identifier}`}
+                        dataSource={dataSource}
+                        connection={conn}
+                        depth={0}
+                        username={session.username}
+                        favoriteKeys={favoriteKeys}
+                      />
                     ))}
                     {tree.children.map((child) => (
                       <GroupBranch
@@ -526,6 +604,8 @@ export function HomePage() {
                         collapsed={collapsed}
                         forceExpand={Boolean(search || protocolFilter)}
                         onToggle={toggleGroup}
+                        username={session.username}
+                        favoriteKeys={favoriteKeys}
                       />
                     ))}
                   </div>
@@ -584,47 +664,73 @@ function ConnectionRow({
   dataSource,
   connection,
   depth,
+  username,
+  favoriteKeys,
 }: {
   dataSource: string
   connection: Connection
   depth: number
+  username: string
+  favoriteKeys: Set<string>
 }) {
-  const path = clientPath({
+  const identifier = {
     id: connection.identifier,
     type: ClientTypes.CONNECTION,
     dataSource,
-  })
+  }
+  const path = clientPath(identifier)
   const active = connection.activeConnections ?? 0
+  const isFav = favoriteKeys.has(favoriteKey(identifier))
 
   return (
-    <Link
-      to={path}
-      className="group grid grid-cols-12 items-center gap-3 sm:gap-4 px-4 py-2.5 transition-colors hover:bg-ink-800/60"
-    >
+    <div className="group grid grid-cols-12 items-center gap-3 sm:gap-4 px-4 py-2.5 transition-colors hover:bg-ink-800/60">
       <div
-        className="col-span-8 sm:col-span-6 flex min-w-0 items-center gap-2.5"
+        className="col-span-7 sm:col-span-6 flex min-w-0 items-center gap-2"
         style={{ paddingLeft: `${depth * 20}px` }}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-ink-900 text-ink-300 border hairline transition-colors group-hover:border-avocado-500/40 group-hover:text-avocado-400">
-          <ProtocolIcon protocol={connection.protocol} className="w-3.5 h-3.5" />
-        </span>
-        <div className="min-w-0">
-          <div className="truncate text-[0.8125rem] font-medium text-ink-100 group-hover:text-ink-50">
-            {connection.name}
-          </div>
-          {connection.lastActive && (
-            <div className="sm:hidden text-[0.6875rem] text-ink-500">
-              {formatRelative(connection.lastActive)}
-            </div>
+        <button
+          type="button"
+          title={isFav ? 'Unpin target' : 'Pin to top'}
+          aria-label={isFav ? `Unpin ${connection.name}` : `Pin ${connection.name}`}
+          onClick={() =>
+            toggleFavorite(username, {
+              identifier,
+              name: connection.name,
+              protocol: connection.protocol,
+            })
+          }
+          className={clsx(
+            'rounded p-1 transition-colors shrink-0',
+            isFav
+              ? 'text-warn-400 hover:bg-ink-700/60'
+              : 'text-ink-600 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-ink-200 hover:bg-ink-700/60',
           )}
-        </div>
+        >
+          <StarIcon className={clsx('w-3.5 h-3.5', isFav && 'fill-current')} />
+        </button>
+
+        <Link to={path} className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-ink-900 text-ink-300 border hairline transition-colors group-hover:border-avocado-500/40 group-hover:text-avocado-400">
+            <ProtocolIcon protocol={connection.protocol} className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0">
+            <div className="truncate text-[0.8125rem] font-medium text-ink-100 group-hover:text-ink-50">
+              {connection.name}
+            </div>
+            {connection.lastActive && (
+              <div className="sm:hidden text-[0.6875rem] text-ink-500">
+                {formatRelative(connection.lastActive)}
+              </div>
+            )}
+          </div>
+        </Link>
       </div>
 
-      <div className="hidden sm:block sm:col-span-2 text-xs text-ink-400 truncate">
+      <Link to={path} className="hidden sm:block sm:col-span-2 text-xs text-ink-400 truncate">
         {connection.lastActive ? formatRelative(connection.lastActive) : '—'}
-      </div>
+      </Link>
 
-      <div className="hidden sm:block sm:col-span-2">
+      <Link to={path} className="hidden sm:block sm:col-span-2">
         {active > 0 ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-avocado-500/15 px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
             <span className="h-1.5 w-1.5 rounded-full bg-avocado-400" />
@@ -633,16 +739,28 @@ function ConnectionRow({
         ) : (
           <span className="text-xs text-ink-500">Ready</span>
         )}
-      </div>
+      </Link>
 
-      <div className="col-span-4 sm:col-span-2 flex items-center justify-end gap-2">
+      <div className="col-span-5 sm:col-span-2 flex items-center justify-end gap-1.5">
         {active > 0 && (
           <span className="sm:hidden h-2 w-2 rounded-full bg-avocado-400" title={`${active} active`} />
         )}
         <ProtocolBadge protocol={connection.protocol} />
-        <ChevronRightIcon className="w-3.5 h-3.5 text-ink-600 transition-transform group-hover:translate-x-0.5 group-hover:text-avocado-400" />
+        <a
+          href={path}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open in new tab"
+          aria-label={`Open ${connection.name} in new tab`}
+          className="rounded p-1 text-ink-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-ink-700/70 hover:text-ink-100 transition-all"
+        >
+          <ExternalLinkIcon className="w-3.5 h-3.5" />
+        </a>
+        <Link to={path} aria-label={`Connect to ${connection.name}`} className="p-0.5">
+          <ChevronRightIcon className="w-3.5 h-3.5 text-ink-600 transition-transform group-hover:translate-x-0.5 group-hover:text-avocado-400" />
+        </Link>
       </div>
-    </Link>
+    </div>
   )
 }
 
@@ -653,6 +771,8 @@ function GroupBranch({
   collapsed,
   forceExpand,
   onToggle,
+  username,
+  favoriteKeys,
 }: {
   dataSource: string
   node: FilteredGroup
@@ -660,6 +780,8 @@ function GroupBranch({
   collapsed: Record<string, boolean>
   forceExpand: boolean
   onToggle: (key: string) => void
+  username: string
+  favoriteKeys: Set<string>
 }) {
   const key = `${dataSource}:${node.group.identifier}`
   const isOpen = forceExpand || !collapsed[key]
@@ -754,6 +876,8 @@ function GroupBranch({
               dataSource={dataSource}
               connection={conn}
               depth={depth + 1}
+              username={username}
+              favoriteKeys={favoriteKeys}
             />
           ))}
           {node.children.map((child) => (
@@ -765,6 +889,8 @@ function GroupBranch({
               collapsed={collapsed}
               forceExpand={forceExpand}
               onToggle={onToggle}
+              username={username}
+              favoriteKeys={favoriteKeys}
             />
           ))}
         </div>

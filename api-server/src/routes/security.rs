@@ -1,11 +1,13 @@
 use axum::{Json, extract::State};
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use sqlx::FromRow;
 
 use crate::{
     auth::{AdminUser, AuthUser},
     error::ApiResult,
     models::{SecurityPolicyResponse, UpdateSecurityPolicyRequest},
+    routes::audit::record_audit_event,
     state::AppState,
 };
 
@@ -20,6 +22,8 @@ struct SecurityPolicyRow {
     watermark_font_size: String,
     show_recording_indicator: bool,
     enforce_recording: bool,
+    idle_timeout_minutes: i16,
+    require_access_reason: bool,
     updated_by: Option<String>,
     updated_at: DateTime<Utc>,
 }
@@ -36,6 +40,8 @@ impl From<SecurityPolicyRow> for SecurityPolicyResponse {
             watermark_font_size: r.watermark_font_size,
             show_recording_indicator: r.show_recording_indicator,
             enforce_recording: r.enforce_recording,
+            idle_timeout_minutes: r.idle_timeout_minutes,
+            require_access_reason: r.require_access_reason,
             updated_by: r.updated_by,
             updated_at: r.updated_at,
         }
@@ -51,7 +57,8 @@ pub async fn get_security_policy(
         r#"
         SELECT watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                watermark_density, watermark_angle, watermark_font_size,
-               show_recording_indicator, enforce_recording, updated_by, updated_at
+               show_recording_indicator, enforce_recording,
+               idle_timeout_minutes, require_access_reason, updated_by, updated_at
         FROM guac_ui_security_policy
         WHERE id = 1
         "#,
@@ -68,7 +75,8 @@ pub async fn get_security_policy(
                 ON CONFLICT (id) DO UPDATE SET id = 1
                 RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                           watermark_density, watermark_angle, watermark_font_size,
-                          show_recording_indicator, enforce_recording, updated_by, updated_at
+                          show_recording_indicator, enforce_recording,
+                          idle_timeout_minutes, require_access_reason, updated_by, updated_at
                 "#,
             )
             .fetch_one(&state.db)
@@ -92,9 +100,10 @@ pub async fn update_security_policy(
         INSERT INTO guac_ui_security_policy (
             id, watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
             watermark_density, watermark_angle, watermark_font_size,
-            show_recording_indicator, enforce_recording, updated_by, updated_at
+            show_recording_indicator, enforce_recording,
+            idle_timeout_minutes, require_access_reason, updated_by, updated_at
         )
-        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, NOW())
+        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11, NOW())
         ON CONFLICT (id) DO UPDATE SET
             watermark_enabled        = EXCLUDED.watermark_enabled,
             watermark_text           = EXCLUDED.watermark_text,
@@ -105,11 +114,14 @@ pub async fn update_security_policy(
             watermark_font_size      = EXCLUDED.watermark_font_size,
             show_recording_indicator = EXCLUDED.show_recording_indicator,
             enforce_recording        = TRUE,
+            idle_timeout_minutes     = EXCLUDED.idle_timeout_minutes,
+            require_access_reason    = EXCLUDED.require_access_reason,
             updated_by               = EXCLUDED.updated_by,
             updated_at               = NOW()
         RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                   watermark_density, watermark_angle, watermark_font_size,
-                  show_recording_indicator, enforce_recording, updated_by, updated_at
+                  show_recording_indicator, enforce_recording,
+                  idle_timeout_minutes, require_access_reason, updated_by, updated_at
         "#,
     )
     .bind(payload.watermark_enabled)
@@ -120,13 +132,31 @@ pub async fn update_security_policy(
     .bind(payload.watermark_angle)
     .bind(&payload.watermark_font_size)
     .bind(payload.show_recording_indicator)
+    .bind(payload.idle_timeout_minutes)
+    .bind(payload.require_access_reason)
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
 
+    record_audit_event(
+        &state.db,
+        "POLICY_UPDATED",
+        &user.username,
+        "security_policy",
+        "Organization Security Policy",
+        "Updated watermark, idle timeout, and session compliance settings",
+        json!({
+            "watermarkEnabled": row.watermark_enabled,
+            "idleTimeoutMinutes": row.idle_timeout_minutes,
+            "requireAccessReason": row.require_access_reason
+        }),
+    )
+    .await;
+
     tracing::info!(
         user = %user.username,
         watermark_enabled = row.watermark_enabled,
+        idle_timeout_minutes = row.idle_timeout_minutes,
         "Updated organization security policy"
     );
     Ok(Json(row.into()))
@@ -151,16 +181,30 @@ pub async fn reset_security_policy(
             watermark_font_size      = 'md',
             show_recording_indicator = TRUE,
             enforce_recording        = TRUE,
+            idle_timeout_minutes     = 30,
+            require_access_reason    = FALSE,
             updated_by               = $1,
             updated_at               = NOW()
         RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                   watermark_density, watermark_angle, watermark_font_size,
-                  show_recording_indicator, enforce_recording, updated_by, updated_at
+                  show_recording_indicator, enforce_recording,
+                  idle_timeout_minutes, require_access_reason, updated_by, updated_at
         "#,
     )
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
+
+    record_audit_event(
+        &state.db,
+        "POLICY_RESET",
+        &user.username,
+        "security_policy",
+        "Organization Security Policy",
+        "Reset security & watermark policy to defaults",
+        json!({}),
+    )
+    .await;
 
     tracing::info!(user = %user.username, "Reset organization security policy to defaults");
     Ok(Json(row.into()))

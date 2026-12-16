@@ -7,8 +7,10 @@ import { useSession } from '../auth/useAuth'
 import { AppShell } from '../components/AppShell'
 import {
   ActivityIcon,
+  FileTextIcon,
   HistoryIcon,
   LayersIcon,
+  LockIcon,
   MonitorIcon,
   PaletteIcon,
   ShieldIcon,
@@ -18,6 +20,7 @@ import {
 } from '../components/Icons'
 import { canAdminDataSource } from '../lib/adminHelpers'
 import { useBranding } from '../lib/branding'
+import { AuditLogTab } from './settings/AuditLogTab'
 import { BrandingTab } from './settings/BrandingTab'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
 import { HistoryTab } from './settings/HistoryTab'
@@ -33,6 +36,7 @@ type SettingsTabId =
   | 'security'
   | 'sessions'
   | 'history'
+  | 'audit'
   | 'connections'
   | 'templates'
   | 'users'
@@ -58,6 +62,10 @@ const SECTION_META: Record<SettingsTabId, { title: string; subtitle: string }> =
   history: {
     title: 'Session History',
     subtitle: 'Search connection audit logs, export compliance CSV reports, and replay session recordings.',
+  },
+  audit: {
+    title: 'Governance Audit Log',
+    subtitle: 'Track session access justifications, forced disconnects, and security/branding policy changes.',
   },
   connections: {
     title: 'Connections Inventory',
@@ -118,6 +126,7 @@ export function SettingsPage() {
     rawTab === 'branding' ||
     rawTab === 'security' ||
     rawTab === 'history' ||
+    rawTab === 'audit' ||
     rawTab === 'connections' ||
     rawTab === 'templates' ||
     rawTab === 'users' ||
@@ -127,6 +136,19 @@ export function SettingsPage() {
       : 'preferences'
 
   const section = SECTION_META[activeTab]
+  const isSystemAdmin = sys.has('ADMINISTER')
+
+  const isTabAllowed =
+    activeTab === 'preferences' ||
+    activeTab === 'sessions' ||
+    (activeTab === 'security' && isSystemAdmin) ||
+    (activeTab === 'branding' && isSystemAdmin) ||
+    (activeTab === 'audit' && isSystemAdmin) ||
+    (activeTab === 'history' && isAdmin) ||
+    (activeTab === 'connections' && canManageConnections) ||
+    (activeTab === 'templates' && canManageConnections) ||
+    (activeTab === 'users' && canManageUsers) ||
+    (activeTab === 'userGroups' && canManageGroups)
 
   useEffect(() => {
     document.title = `${section.title} · ${branding.appName || 'Guacamole'}`
@@ -134,10 +156,11 @@ export function SettingsPage() {
 
   const tabs: Array<{ id: SettingsTabId; label: string; icon: typeof SlidersIcon; visible: boolean }> = [
     { id: 'preferences', label: 'Preferences', icon: SlidersIcon, visible: true },
-    { id: 'security', label: 'Security', icon: ShieldIcon, visible: sys.has('ADMINISTER') },
-    { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: sys.has('ADMINISTER') },
+    { id: 'security', label: 'Security', icon: ShieldIcon, visible: isSystemAdmin },
+    { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: isSystemAdmin },
     { id: 'sessions', label: 'Sessions', icon: ActivityIcon, visible: true },
     { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
+    { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: isSystemAdmin },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
     { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
     { id: 'users', label: 'Users', icon: UserIcon, visible: canManageUsers },
@@ -156,7 +179,8 @@ export function SettingsPage() {
           {editableDataSources.length > 1 &&
             activeTab !== 'preferences' &&
             activeTab !== 'branding' &&
-            activeTab !== 'security' && (
+            activeTab !== 'security' &&
+            activeTab !== 'audit' && (
             <div className="flex items-center gap-2 self-start sm:self-auto">
               <span className="text-xs text-ink-400">Data source</span>
               <select
@@ -215,19 +239,46 @@ export function SettingsPage() {
 
         {/* Active tab content */}
         <div role="tabpanel">
-          {activeTab === 'preferences' && <PreferencesTab />}
-          {activeTab === 'security' && <SecurityTab isAdmin={sys.has('ADMINISTER')} />}
-          {activeTab === 'branding' && <BrandingTab isAdmin={sys.has('ADMINISTER')} />}
-          {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
-          {activeTab === 'connections' && (
-            <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
-          )}
-          {activeTab === 'templates' && (
-            <TemplatesTab dataSource={dataSource} permissions={perms} />
-          )}
-          {activeTab === 'users' && <UsersAdminTab dataSource={dataSource} permissions={perms} />}
-          {activeTab === 'userGroups' && (
-            <UserGroupsAdminTab dataSource={dataSource} permissions={perms} />
+          {permsQuery.isLoading && activeTab !== 'preferences' ? (
+            <div className="surface p-6 space-y-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-9 rounded-md bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+              ))}
+            </div>
+          ) : !isTabAllowed ? (
+            <div className="surface px-6 py-14 text-center">
+              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-ink-800 text-ink-400 border hairline">
+                <LockIcon className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-semibold text-ink-100">Administrator access required</p>
+              <p className="mt-1 text-xs text-ink-400">
+                Your account does not have permission to access {section.title}.
+              </p>
+              <Link
+                to="/"
+                className="mt-5 inline-flex items-center rounded-lg bg-avocado-500 px-4 py-2 text-xs font-semibold hover:bg-avocado-400 transition-colors"
+              >
+                Return to Connections
+              </Link>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'preferences' && <PreferencesTab />}
+              {activeTab === 'security' && <SecurityTab isAdmin={isSystemAdmin} />}
+              {activeTab === 'branding' && <BrandingTab isAdmin={isSystemAdmin} />}
+              {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
+              {activeTab === 'audit' && <AuditLogTab />}
+              {activeTab === 'connections' && (
+                <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
+              )}
+              {activeTab === 'templates' && (
+                <TemplatesTab dataSource={dataSource} permissions={perms} />
+              )}
+              {activeTab === 'users' && <UsersAdminTab dataSource={dataSource} permissions={perms} />}
+              {activeTab === 'userGroups' && (
+                <UserGroupsAdminTab dataSource={dataSource} permissions={perms} />
+              )}
+            </>
           )}
         </div>
       </div>

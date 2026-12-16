@@ -15,8 +15,8 @@ A full-featured **React 18 + TypeScript** frontend replacement for Apache Guacam
   - Bidirectional clipboard sync (browser clipboard + live drawer editor).
   - Drag-and-drop file uploads anywhere on the display (4 MiB chunked HTTP streaming), automatic stream downloads, and an interactive SFTP / RDP drive file browser.
   - Live editable connection parameters (`onargv`), interactive `onrequired` credential prompts, quick key shortcuts (`Ctrl+Alt+Del`, `Esc`, `Tab`, `Alt+Tab`, `Ctrl+C`, `Ctrl+V`, `Ctrl+L`, `Super`), joined-users indicator, unstable-tunnel badge, and automatic reconnect countdown for recoverable errors.
-- **Enterprise Workspace & Role-Based Navigation**: Neutral Minimal Slate theme (Dark & Light modes), persistent collapsible left sidebar + top utility bar with breadcrumbs, split-screen enterprise login, and clean role separation between System Admins and standard client users.
-- **Session Watermarking & Mandatory Recording**: Tamper-resistant dual-tone diagonal watermark overlay (`{username}`, `{connection}`, `{timestamp}`, `{protocol}`, classification label) on live sessions and audit playback, configurable org-wide by System Admins under `/settings/security`. Session recording (`${HISTORY_PATH}/${HISTORY_UUID}`) is enforced automatically on all connections and hidden from connection forms.
+- **Enterprise Workspace & Role-Based Navigation**: Neutral Minimal Slate theme (Dark & Light modes), persistent collapsible left sidebar + top utility bar with breadcrumbs, global **Quick Connect (`Ctrl+K` / `⌘K`)** command palette, per-user **Pinned / Favorite Targets**, **Open in New Tab**, split-screen enterprise login, and strict role separation between System Admins and standard client users.
+- **Bastion Security, Watermarking & Governance**: Tamper-resistant dual-tone diagonal watermark overlay (`{username}`, `{connection}`, `{timestamp}`, `{protocol}`, classification label), **Idle Session Timeout** with 60s countdown warning, optional **Pre-Session Access Justification / Ticket ID Gate**, **Governance Audit Log** (`/settings/:ds/audit`, CSV export), and mandatory **Auto-Recording** (`${HISTORY_PATH}/${HISTORY_UUID}`) enforced on all connections and hidden from connection forms.
 - **Streamlined Connection Management**: Fast 3-step connection setup with visual protocol picker (SSH, RDP, VNC, Kubernetes, Telnet), smart defaults, clipboard DLP & read-only controls, templates, and bulk CSV/JSON import.
 - **Settings & Administration (`/settings`)**:
   - **Security & Watermark** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, and compliance indicator toggle.
@@ -33,7 +33,9 @@ Non-Guacamole features (organization branding, shared connection templates, per-
 ### PostgreSQL Tables (auto-migrated on startup)
 
 - `guac_ui_branding` — singleton org branding, logo, accent color, theme mode (`dark` / `light` / `system`), surface tint, login notice, and footer.
-- `guac_ui_security_policy` — singleton org session watermark configuration, recording indicator setting, and mandatory recording policy.
+- `guac_ui_security_policy` — singleton org session watermark, idle timeout, access justification gate, and mandatory recording policy.
+- `guac_ui_favorites` — per-user pinned / favorite connections synced across devices.
+- `guac_ui_audit_events` — governance audit trail (session access reasons/tickets, forced disconnects, policy & branding changes).
 - `guac_ui_templates` — shared reusable connection templates (`JSONB` parameters & attributes).
 - `guac_ui_user_preferences` — per-user language, timezone, recent-connections cap, input method, OSK layout, and touch mode.
 - `guac_ui_recent_connections` — per-user recent connection history and display thumbnails (capped at 20 per user).
@@ -49,6 +51,8 @@ Non-Guacamole features (organization branding, shared connection templates, per-
 - `POST /custom-api/templates`, `PUT /custom-api/templates/:id`, `DELETE /custom-api/templates/:id`, `POST /custom-api/templates/import` — manage templates (`ADMINISTER` or `CREATE_CONNECTION`)
 - `GET /custom-api/preferences`, `PUT /custom-api/preferences` — per-user synced preferences
 - `GET /custom-api/recent`, `PUT /custom-api/recent`, `DELETE /custom-api/recent/*key` — per-user synced recents
+- `GET /custom-api/favorites`, `PUT /custom-api/favorites`, `DELETE /custom-api/favorites/*key` — per-user synced pinned targets
+- `GET /custom-api/audit/events`, `POST /custom-api/audit/events`, `POST /custom-api/audit/session-access` — governance & access justification audit log
 
 Authentication validates the caller's existing `Guacamole-Token` header directly against Guacamole (`/api/tokens` + `effectivePermissions`) with a short in-memory TTL cache. If the Rust API is not running, the frontend falls back cleanly to `localStorage`.
 

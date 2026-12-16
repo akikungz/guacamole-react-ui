@@ -4,6 +4,7 @@ import { authenticate, revalidateToken, revokeSession } from '../api/endpoints'
 import { configureHttp, GuacamoleApiError } from '../api/http'
 import type { AuthResult } from '../api/types'
 import { syncTemplatesFromServer } from '../lib/connectionTemplates'
+import { syncFavoritesFromServer } from '../lib/favorites'
 import { syncPreferencesFromServer } from '../lib/preferences'
 import { syncRecentsFromServer } from '../lib/recentConnections'
 import { syncSecurityPolicyFromServer } from '../lib/securityPolicy'
@@ -60,6 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void syncTemplatesFromServer()
       void syncPreferencesFromServer()
       void syncRecentsFromServer(result.username)
+      void syncFavoritesFromServer(result.username)
       void syncSecurityPolicyFromServer()
     }
   }, [])

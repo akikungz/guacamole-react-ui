@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
+import { postSessionAccessAudit } from '../api/customApi'
 import { getAllConnectionTrees, getConnection, getConnectionGroup } from '../api/endpoints'
 import type { Connection, ConnectionGroup } from '../api/types'
 import { useAuth, useSession } from '../auth/useAuth'
@@ -11,6 +12,7 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   ClipboardIcon,
+  ClockIcon,
   CopyIcon,
   FolderIcon,
   GridIcon,
@@ -43,7 +45,7 @@ import {
   encodeClientId,
   type ClientIdentifier,
 } from '../lib/clientIdentifier'
-import { formatBytes } from '../lib/format'
+import { formatBytes, formatDuration } from '../lib/format'
 import {
   getPreferences,
   type InputMethod,
@@ -77,6 +79,10 @@ export function ClientPage() {
   const navigate = useNavigate()
   const { logout } = useAuth()
   const session = useSession()
+  const securityPolicy = useSecurityPolicy()
+  const [approvedReasons, setApprovedReasons] = useState<
+    Record<string, { ticketId?: string; reason: string }>
+  >({})
 
   // Support multi-connection tiling via "."-separated encoded IDs (matching official Guacamole).
   const rawSegments = useMemo(() => rawId.split('.').filter(Boolean), [rawId])
@@ -141,23 +147,174 @@ export function ClientPage() {
 
   return (
     <div className={clsx('h-full w-full bg-ink-950 grid gap-px', gridCols)}>
-      {identifiers.map(({ raw, id }) => (
-        <ClientTile
-          key={raw}
-          rawId={raw}
-          identifier={id}
-          token={session.authToken}
-          username={session.username}
-          availableDataSources={session.availableDataSources}
-          tiled={tiled}
-          isFocused={raw === activeRaw}
-          onFocus={() => setFocusedRaw(raw)}
-          onAddTile={addTile}
-          onCloseTile={() => closeTile(raw)}
-          onBackHome={() => navigate('/')}
-          onLogout={() => void logout()}
-        />
-      ))}
+      {identifiers.map(({ raw, id }) => {
+        const needsReason =
+          securityPolicy.requireAccessReason &&
+          id.type !== ClientTypes.ACTIVE_CONNECTION &&
+          !approvedReasons[raw]
+
+        if (needsReason) {
+          return (
+            <AccessReasonGate
+              key={`gate-${raw}`}
+              identifier={id}
+              username={session.username}
+              onApprove={(entry) =>
+                setApprovedReasons((prev) => ({ ...prev, [raw]: entry }))
+              }
+              onCancel={() => (tiled ? closeTile(raw) : navigate('/'))}
+            />
+          )
+        }
+
+        return (
+          <ClientTile
+            key={raw}
+            rawId={raw}
+            identifier={id}
+            token={session.authToken}
+            username={session.username}
+            availableDataSources={session.availableDataSources}
+            accessJustification={approvedReasons[raw]}
+            tiled={tiled}
+            isFocused={raw === activeRaw}
+            onFocus={() => setFocusedRaw(raw)}
+            onAddTile={addTile}
+            onCloseTile={() => closeTile(raw)}
+            onBackHome={() => navigate('/')}
+            onLogout={() => void logout()}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
+function AccessReasonGate({
+  identifier,
+  username,
+  onApprove,
+  onCancel,
+}: {
+  identifier: ClientIdentifier
+  username: string
+  onApprove: (entry: { ticketId?: string; reason: string }) => void
+  onCancel: () => void
+}) {
+  const [ticketId, setTicketId] = useState('')
+  const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const metaQuery = useQuery({
+    queryKey: ['client-meta', identifier.dataSource, identifier.type, identifier.id],
+    queryFn: async () => {
+      if (identifier.type === ClientTypes.CONNECTION) {
+        const c = await getConnection(identifier.dataSource, identifier.id)
+        return { name: c.name, protocol: c.protocol }
+      }
+      if (identifier.type === ClientTypes.CONNECTION_GROUP) {
+        const g = await getConnectionGroup(identifier.dataSource, identifier.id)
+        return { name: g.name, protocol: 'balancing' }
+      }
+      return { name: `Session ${identifier.id}`, protocol: undefined }
+    },
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  const targetName = metaQuery.data?.name || `Target ${identifier.id}`
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!reason.trim()) return
+    setSubmitting(true)
+    try {
+      await postSessionAccessAudit({
+        connectionName: targetName,
+        protocol: metaQuery.data?.protocol,
+        ticketId: ticketId.trim() || undefined,
+        reason: reason.trim(),
+      }).catch(() => {})
+      onApprove({
+        ticketId: ticketId.trim() || undefined,
+        reason: reason.trim(),
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="h-full w-full flex items-center justify-center bg-ink-950 p-6">
+      <div className="surface-float w-full max-w-md p-6 space-y-5 animate-[rise-in_180ms_ease-out]">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-avocado-500/15 text-avocado-400 ring-1 ring-avocado-500/30">
+            <ShieldIcon className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <h1 className="text-base font-semibold text-ink-50">Access Justification Required</h1>
+            <p className="mt-0.5 text-xs text-ink-400">
+              Connecting as <span className="font-mono text-ink-200">{username}</span> to{' '}
+              <span className="font-medium text-ink-100">{targetName}</span>
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="access-ticket" className="block text-xs font-medium text-ink-300 mb-1.5">
+              Ticket / Change ID (optional)
+            </label>
+            <input
+              id="access-ticket"
+              type="text"
+              maxLength={80}
+              value={ticketId}
+              onChange={(e) => setTicketId(e.target.value)}
+              placeholder="e.g. INC-4821 or CHG-109"
+              className="field font-mono"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="access-reason" className="block text-xs font-medium text-ink-300 mb-1.5">
+              Reason for access <span className="text-danger-400">*</span>
+            </label>
+            <textarea
+              id="access-reason"
+              rows={3}
+              required
+              autoFocus
+              maxLength={500}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Briefly describe the maintenance or troubleshooting task…"
+              className="field resize-none"
+            />
+          </div>
+
+          <p className="text-[0.6875rem] text-ink-500 leading-relaxed">
+            This justification will be recorded in the organization audit log alongside your session video recording.
+          </p>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-lg px-4 py-2 text-xs font-medium text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !reason.trim()}
+              className="rounded-lg bg-avocado-500 px-4 py-2 text-xs font-semibold hover:bg-avocado-400 disabled:opacity-50"
+            >
+              {submitting ? 'Logging…' : 'Continue & Connect'}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   )
 }
@@ -168,6 +325,7 @@ function ClientTile({
   token,
   username,
   availableDataSources,
+  accessJustification,
   tiled,
   isFocused,
   onFocus,
@@ -181,6 +339,7 @@ function ClientTile({
   token: string
   username: string
   availableDataSources: string[]
+  accessJustification?: { ticketId?: string; reason: string }
   tiled: boolean
   isFocused: boolean
   onFocus: () => void
@@ -205,6 +364,11 @@ function ClientTile({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [clipboardCopiedFeedback, setClipboardCopiedFeedback] = useState(false)
+  const [connectedAt, setConnectedAt] = useState<number | null>(null)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [idleWarningSec, setIdleWarningSec] = useState<number | null>(null)
+  const [idleDisconnected, setIdleDisconnected] = useState(false)
+  const lastActivityRef = useRef(0)
 
   // Share link state
   const [shareLinks, setShareLinks] = useState<Record<string, string>>({})
@@ -296,6 +460,59 @@ function ClientTile({
     document.addEventListener('fullscreenchange', onFs)
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
+
+  const resetIdleActivity = useCallback(() => {
+    lastActivityRef.current = Date.now()
+    setIdleWarningSec(null)
+  }, [])
+
+  // Session elapsed clock + Enterprise Idle Session Timeout enforcement.
+  useEffect(() => {
+    if (guac.phase !== 'connected') return
+    const started = Date.now()
+    lastActivityRef.current = started
+
+    const timeoutMs =
+      securityPolicy.idleTimeoutMinutes > 0
+        ? securityPolicy.idleTimeoutMinutes * 60_000
+        : 0
+
+    const interval = window.setInterval(() => {
+      const current = Date.now()
+      setConnectedAt((prev) => prev ?? started)
+      setNowTick(current)
+
+      if (timeoutMs > 0) {
+        const remainingSec = Math.ceil((timeoutMs - (current - lastActivityRef.current)) / 1000)
+        if (remainingSec <= 0) {
+          setIdleWarningSec(null)
+          setIdleDisconnected(true)
+          guac.disconnect()
+        } else if (remainingSec <= 60) {
+          setIdleWarningSec(remainingSec)
+        } else {
+          setIdleWarningSec(null)
+        }
+      }
+    }, 1000)
+
+    const onActivity = () => {
+      lastActivityRef.current = Date.now()
+    }
+    window.addEventListener('keydown', onActivity, { passive: true })
+    window.addEventListener('mousemove', onActivity, { passive: true })
+    window.addEventListener('mousedown', onActivity, { passive: true })
+    window.addEventListener('touchstart', onActivity, { passive: true })
+
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('keydown', onActivity)
+      window.removeEventListener('mousemove', onActivity)
+      window.removeEventListener('mousedown', onActivity)
+      window.removeEventListener('touchstart', onActivity)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guac.phase, securityPolicy.idleTimeoutMinutes])
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -401,6 +618,15 @@ function ClientTile({
               REC
             </span>
           )}
+          {guac.phase === 'connected' && connectedAt && (
+            <span
+              title="Session duration"
+              className="hidden sm:inline-flex items-center gap-1 font-mono text-[0.6875rem] tabular-nums text-ink-400 px-1"
+            >
+              <ClockIcon className="w-3 h-3 text-ink-500" />
+              {formatDuration(Math.max(0, nowTick - connectedAt))}
+            </span>
+          )}
           {guac.unstable && (
             <span className="rounded-full bg-warn-900/90 px-2 py-0.5 text-[0.65rem] font-medium text-warn-400">
               Unstable
@@ -460,6 +686,26 @@ function ClientTile({
           )}
         </div>
       </div>
+
+      {/* Idle session timeout 60s countdown warning banner */}
+      {guac.phase === 'connected' && idleWarningSec !== null && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+          <div className="pointer-events-auto surface-float flex items-center gap-3 px-4 py-2.5 ring-1 ring-warn-400/40 animate-[rise-in_150ms_ease-out]">
+            <ClockIcon className="w-4 h-4 shrink-0 text-warn-400" />
+            <span className="text-xs text-ink-100">
+              Session idle — disconnecting in{' '}
+              <strong className="font-mono tabular-nums text-warn-400">{idleWarningSec}s</strong>
+            </span>
+            <button
+              type="button"
+              onClick={resetIdleActivity}
+              className="rounded-md bg-avocado-500 px-2.5 py-1 text-xs font-semibold hover:bg-avocado-400 transition-colors"
+            >
+              Stay connected
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Drag-and-drop overlay */}
       {draggingFiles && (
@@ -576,7 +822,22 @@ function ClientTile({
                           Watermark protected
                         </span>
                       )}
+                      {securityPolicy.idleTimeoutMinutes > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded bg-ink-900 px-2 py-0.5 text-ink-400 border hairline">
+                          Idle timeout: {securityPolicy.idleTimeoutMinutes}m
+                        </span>
+                      )}
                     </div>
+                    {accessJustification && (
+                      <div className="pt-1 border-t hairline text-[0.6875rem] text-ink-400">
+                        {accessJustification.ticketId && (
+                          <span className="font-mono text-ink-200 mr-1.5">
+                            [{accessJustification.ticketId}]
+                          </span>
+                        )}
+                        <span>{accessJustification.reason}</span>
+                      </div>
+                    )}
                   </section>
 
                   <section className="space-y-2.5">
@@ -773,8 +1034,19 @@ function ClientTile({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
+                        onClick={() => {
+                          guac.sendKeyCombo([KEYSYMS.CTRL_L, KEYSYMS.ALT_L, KEYSYMS.DELETE])
+                          setDrawerOpen(false)
+                        }}
+                        className="col-span-2 flex items-center justify-center gap-2 rounded-lg bg-ink-850 px-3 py-2 text-xs font-mono font-medium text-ink-200 border hairline hover:bg-ink-800 hover:text-avocado-300"
+                      >
+                        <KeyboardIcon className="w-3.5 h-3.5 text-ink-400" />
+                        Send Ctrl + Alt + Del
+                      </button>
+                      <button
+                        type="button"
                         onClick={toggleFullscreen}
-                        className="flex items-center justify-center gap-2 rounded-xl bg-ink-850 px-3 py-2.5 text-xs font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800"
+                        className="flex items-center justify-center gap-2 rounded-lg bg-ink-850 px-3 py-2 text-xs font-medium text-ink-100 border hairline hover:bg-ink-800"
                       >
                         {isFullscreen ? (
                           <MinimizeIcon className="w-4 h-4 text-ink-400" />
@@ -787,9 +1059,11 @@ function ClientTile({
                         type="button"
                         onClick={() => {
                           setDrawerOpen(false)
+                          setIdleDisconnected(false)
+                          setConnectedAt(null)
                           guac.reconnect()
                         }}
-                        className="flex items-center justify-center gap-2 rounded-xl bg-ink-850 px-3 py-2.5 text-xs font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800"
+                        className="flex items-center justify-center gap-2 rounded-lg bg-ink-850 px-3 py-2 text-xs font-medium text-ink-100 border hairline hover:bg-ink-800"
                       >
                         <RefreshIcon className="w-4 h-4 text-ink-400" />
                         Reconnect
@@ -1143,10 +1417,16 @@ function ClientTile({
                   {guac.error ? <AlertTriangleIcon className="w-5 h-5" /> : <PowerIcon className="w-5 h-5" />}
                 </div>
                 <h1 className="text-base font-semibold text-ink-50">
-                  {guac.error ? 'Connection error' : 'Disconnected'}
+                  {idleDisconnected
+                    ? 'Session closed due to inactivity'
+                    : guac.error
+                      ? 'Connection error'
+                      : 'Disconnected'}
                 </h1>
                 <p className="mt-2 text-sm text-ink-300 leading-relaxed">
-                  {guac.error?.message ?? `You have been disconnected from ${displayName}.`}
+                  {idleDisconnected
+                    ? `Disconnected from ${displayName} after ${securityPolicy.idleTimeoutMinutes} minutes of inactivity per organization security policy.`
+                    : (guac.error?.message ?? `You have been disconnected from ${displayName}.`)}
                 </p>
                 {guac.error?.code != null && (
                   <p className="mt-2 font-mono text-xs text-ink-500">
@@ -1164,6 +1444,8 @@ function ClientTile({
                     type="button"
                     onClick={() => {
                       if (metaQuery.isError) void metaQuery.refetch()
+                      setIdleDisconnected(false)
+                      setConnectedAt(null)
                       guac.reconnect()
                     }}
                     className="inline-flex items-center gap-2 rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 transition-colors"

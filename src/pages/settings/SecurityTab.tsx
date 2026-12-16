@@ -4,6 +4,7 @@ import { useSession } from '../../auth/useAuth'
 import {
   AlertTriangleIcon,
   CheckIcon,
+  ClockIcon,
   FilmIcon,
   LockIcon,
   RefreshIcon,
@@ -29,6 +30,14 @@ const ANGLE_PRESETS = [
   { value: -28, label: '-28°' },
   { value: -15, label: '-15°' },
   { value: 0, label: '0°' },
+]
+
+const IDLE_TIMEOUT_PRESETS = [
+  { value: 0, label: 'Disabled' },
+  { value: 15, label: '15 min' },
+  { value: 30, label: '30 min' },
+  { value: 60, label: '1 hour' },
+  { value: 120, label: '2 hours' },
 ]
 
 export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
@@ -408,6 +417,57 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
                 </div>
               </div>
             </div>
+          </section>
+
+          {/* Session Timeout & Access Justification */}
+          <section className="surface p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <ClockIcon className="w-4 h-4 text-avocado-400" />
+              <h3 className="eyebrow">Session Controls &amp; Access Justification</h3>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-ink-300">
+                Idle session timeout (disconnect unattended remote sessions)
+              </div>
+              <div className="grid grid-cols-5 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                {IDLE_TIMEOUT_PRESETS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => applyDraft({ idleTimeoutMinutes: opt.value })}
+                    className={clsx(
+                      'rounded-md py-1.5 text-[0.6875rem] font-medium transition-colors',
+                      policy.idleTimeoutMinutes === opt.value
+                        ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                        : 'text-ink-400 hover:text-ink-200',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[0.6875rem] text-ink-500">
+                Users receive a 60-second warning banner with an option to stay connected before auto-disconnect.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-3 rounded-lg bg-ink-950/60 p-3 border hairline cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policy.requireAccessReason}
+                onChange={(e) => applyDraft({ requireAccessReason: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
+              />
+              <div>
+                <div className="text-xs font-medium text-ink-100">
+                  Require access reason / ticket ID before connecting
+                </div>
+                <div className="mt-0.5 text-[0.6875rem] text-ink-400">
+                  Prompts users to record a ticket number and justification into the Audit Log before launching any remote target.
+                </div>
+              </div>
+            </label>
           </section>
         </fieldset>
 

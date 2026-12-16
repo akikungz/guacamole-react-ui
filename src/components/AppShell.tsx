@@ -13,12 +13,14 @@ import { canAdminDataSource } from '../lib/adminHelpers'
 import { updateBranding, useBranding } from '../lib/branding'
 import { initials } from '../lib/format'
 import { BrandMark } from './Brand'
+import { CommandPalette } from './CommandPalette'
 import {
   ActivityIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DatabaseIcon,
+  FileTextIcon,
   HistoryIcon,
   KeyIcon,
   LayersIcon,
@@ -28,6 +30,7 @@ import {
   MoonIcon,
   PaletteIcon,
   PanelLeftIcon,
+  SearchIcon,
   ServerIcon,
   SettingsIcon,
   ShieldIcon,
@@ -107,6 +110,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
       branding: { group: 'Governance', label: 'Branding & Theme' },
       security: { group: 'Governance', label: 'Security & Watermark' },
       history: { group: 'Administration', label: 'Session History' },
+      audit: { group: 'Administration', label: 'Audit Log' },
       connections: { group: 'Administration', label: 'Connections Inventory' },
       templates: { group: 'Administration', label: 'Templates' },
       users: { group: 'Administration', label: 'Users' },
@@ -126,6 +130,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [menuOpen, setMenuOpen] = useState(false)
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -197,6 +202,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     ...(isAdmin
       ? [{ to: `/settings/${encodedDs}/history`, label: 'Session History', icon: HistoryIcon }]
       : []),
+    ...(isSystemAdmin
+      ? [{ to: `/settings/${encodedDs}/audit`, label: 'Audit Log', icon: FileTextIcon }]
+      : []),
     ...(canManageConnections
       ? [
           {
@@ -239,6 +247,18 @@ export function AppShell({ children }: { children: ReactNode }) {
       : []),
     { to: '/settings/preferences', label: 'Preferences', icon: SlidersIcon },
   ]
+
+  // Global Ctrl+K / Cmd+K Quick Connect shortcut.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((o) => !o)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -503,6 +523,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Global Quick Connect trigger (Ctrl+K / Cmd+K) */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-ink-850 px-2.5 py-1.5 text-xs text-ink-400 border hairline transition-colors hover:bg-ink-800 hover:text-ink-100"
+            >
+              <SearchIcon className="w-3.5 h-3.5 text-ink-400" />
+              <span className="hidden sm:inline">Quick connect…</span>
+              <kbd className="kbd hidden md:inline-flex">Ctrl K</kbd>
+            </button>
+
             {/* Data source indicator */}
             <div
               title={`Authenticated via ${session.dataSource}`}
@@ -645,6 +676,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           </footer>
         )}
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        primaryDs={primaryDs}
+        isAdmin={isAdmin}
+        isSystemAdmin={isSystemAdmin}
+        canManageConnections={canManageConnections}
+        canManageUsers={canManageUsers}
+        canManageGroups={canManageGroups}
+      />
 
       {passwordModalOpen && (
         <ChangePasswordModal
