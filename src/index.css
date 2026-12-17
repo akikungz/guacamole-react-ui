@@ -101,6 +101,16 @@
     scrollbar-width: thin;
     scrollbar-color: var(--color-ink-600) transparent;
   }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(0 0 0 / 0.7);
+    backdrop-filter: blur(4px);
+  }
 }
 
 @layer components {

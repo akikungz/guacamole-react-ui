@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::Duration,
 };
@@ -27,7 +28,15 @@ use crate::{
         extract_token_header, hash_token, verify_token_str,
     },
     error::ApiResult,
-    routes::audit::record_audit_event,
+    routes::{
+        audit::record_audit_event,
+        credentials::{
+            CREDENTIAL_SENTINEL_PARAM, ResolvedSharedCredential,
+            apply_shared_credential_to_params, is_connection_bound_to_credential,
+            remove_connection_credential_binding, resolve_shared_credential,
+            upsert_connection_credential_binding,
+        },
+    },
     state::{ActiveTunnelTracker, AppState, SecurityPolicySnapshot},
 };
 
@@ -1222,8 +1231,44 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
         .await;
     }
 
-    // 5. All other GET / HEAD requests -> stream directly (with share-credential & recording audit)
+    // 5. GET / HEAD requests -> redact vault secrets on bound connection parameter reads, stream everything else
     if method == Method::GET || method == Method::HEAD {
+        if method == Method::GET
+            && seg_refs.len() == 6
+            && seg_refs[0] == "session"
+            && seg_refs[1] == "data"
+            && seg_refs[3] == "connections"
+            && seg_refs[5] == "parameters"
+        {
+            let ds = seg_refs[2];
+            let conn_id = seg_refs[4];
+            if is_connection_bound_to_credential(&state, ds, conn_id).await {
+                let mut builder = state.proxy_http.get(&upstream_url);
+                // Strip accept-encoding so JSON payload can be inspected and redacted cleanly.
+                builder = forward_request_headers(builder, &headers, &actor_ip, true);
+                let resp = match builder.send().await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        tracing::error!(error = %err, "Connection parameters GET proxy failed");
+                        return (StatusCode::BAD_GATEWAY, "Guacamole API unreachable")
+                            .into_response();
+                    }
+                };
+                let status = resp.status();
+                let resp_headers = resp.headers().clone();
+                let mut resp_bytes = resp.bytes().await.unwrap_or_default();
+                if status.is_success() {
+                    if let Ok(mut val) = serde_json::from_slice::<Value>(&resp_bytes) {
+                        redact_shared_credential_secrets(&mut val);
+                        if let Ok(encoded) = serde_json::to_vec(&val) {
+                            resp_bytes = Bytes::from(encoded);
+                        }
+                    }
+                }
+                return build_buffered_response(status, &resp_headers, resp_bytes);
+            }
+        }
+
         let mut builder = state.proxy_http.request(method.clone(), &upstream_url);
         builder = forward_request_headers(builder, &headers, &actor_ip, false);
 
@@ -1500,6 +1545,9 @@ async fn handle_connection_mutation(
         }
     };
 
+    let mut single_cred_binding: Option<ResolvedSharedCredential> = None;
+    let mut patch_binding_actions: Vec<PatchCredentialAction> = Vec::new();
+
     if *method == Method::PATCH {
         if let Err(msg) = validate_allowed_protocols_on_patch_array(&json_val) {
             return (
@@ -1507,6 +1555,16 @@ async fn handle_connection_mutation(
                 Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
             )
                 .into_response();
+        }
+        match inject_shared_credentials_on_patch_array(state, &mut json_val, token).await {
+            Ok(actions) => patch_binding_actions = actions,
+            Err((code, msg)) => {
+                return (
+                    code,
+                    Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
+                )
+                    .into_response();
+            }
         }
         sanitize_rdp_sftp_on_patch_array(&mut json_val);
     } else {
@@ -1516,6 +1574,16 @@ async fn handle_connection_mutation(
                 Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
             )
                 .into_response();
+        }
+        match inject_shared_credential_on_connection_json(state, &mut json_val, token).await {
+            Ok(cred_opt) => single_cred_binding = cred_opt,
+            Err((code, msg)) => {
+                return (
+                    code,
+                    Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
+                )
+                    .into_response();
+            }
         }
         sanitize_rdp_sftp_on_connection_json(&mut json_val);
     }
@@ -1558,6 +1626,60 @@ async fn handle_connection_mutation(
     if status.is_success() {
         let actor = resolve_actor_name(state, token, None).await;
         let ds = seg_refs.get(2).copied().unwrap_or("");
+
+        // Persist or clear Shared Account bindings once Guacamole accepts the connection mutation.
+        match (method, seg_refs.len()) {
+            (&Method::POST, 4) => {
+                if let Some(cred) = &single_cred_binding {
+                    if let Ok(resp_json) = serde_json::from_slice::<Value>(&resp_bytes) {
+                        if let Some(created_id) =
+                            resp_json.get("identifier").and_then(Value::as_str)
+                        {
+                            upsert_connection_credential_binding(
+                                state, ds, created_id, &cred.id, &actor,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+            (&Method::PUT, 5) => {
+                let conn_id = seg_refs[4];
+                if let Some(cred) = &single_cred_binding {
+                    upsert_connection_credential_binding(state, ds, conn_id, &cred.id, &actor)
+                        .await;
+                } else {
+                    remove_connection_credential_binding(state, ds, conn_id).await;
+                }
+            }
+            (&Method::PATCH, 4) if !patch_binding_actions.is_empty() => {
+                let resp_json: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
+                let resp_patches = resp_json.get("patches").and_then(Value::as_array);
+                for (idx, action) in patch_binding_actions.into_iter().enumerate() {
+                    let resp_id = resp_patches
+                        .and_then(|arr| arr.get(idx))
+                        .and_then(|item| item.get("identifier"))
+                        .and_then(Value::as_str);
+                    match action {
+                        PatchCredentialAction::NoChange => {}
+                        PatchCredentialAction::Bind { path_id, cred_id } => {
+                            if let Some(conn_id) = resp_id.or(path_id.as_deref()) {
+                                upsert_connection_credential_binding(
+                                    state, ds, conn_id, &cred_id, &actor,
+                                )
+                                .await;
+                            }
+                        }
+                        PatchCredentialAction::Unbind { path_id } => {
+                            let conn_id = resp_id.unwrap_or(path_id.as_str());
+                            remove_connection_credential_binding(state, ds, conn_id).await;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
         let (event_type, target_name, reason) = match (method, seg_refs.len()) {
             (&Method::POST, 4) => {
                 let created_name = json_val
@@ -1598,6 +1720,16 @@ async fn handle_connection_mutation(
             ),
         };
 
+        let mut audit_detail = json!({
+            "dataSource": ds,
+            "protocol": json_val.get("protocol").and_then(Value::as_str),
+        });
+        if let (Some(cred), Some(detail_obj)) = (&single_cred_binding, audit_detail.as_object_mut())
+        {
+            detail_obj.insert("credentialId".into(), Value::String(cred.id.clone()));
+            detail_obj.insert("credentialName".into(), Value::String(cred.name.clone()));
+        }
+
         record_audit_event(
             state,
             event_type,
@@ -1606,15 +1738,198 @@ async fn handle_connection_mutation(
             "connection",
             &target_name,
             reason,
-            json!({
-                "dataSource": ds,
-                "protocol": json_val.get("protocol").and_then(Value::as_str),
-            }),
+            audit_detail,
         )
         .await;
     }
 
     build_buffered_response(status, &resp_headers, resp_bytes)
+}
+
+#[derive(Debug)]
+enum PatchCredentialAction {
+    NoChange,
+    Bind {
+        path_id: Option<String>,
+        cred_id: String,
+    },
+    Unbind {
+        path_id: String,
+    },
+}
+
+fn redact_shared_credential_secrets(val: &mut Value) {
+    if let Some(map) = val.as_object_mut() {
+        map.remove("password");
+        map.remove("private-key");
+        map.remove("passphrase");
+    }
+}
+
+fn take_credential_sentinel(conn_val: &mut Value) -> Option<String> {
+    let params = conn_val.get_mut("parameters")?.as_object_mut()?;
+    let raw = params.remove(CREDENTIAL_SENTINEL_PARAM)?;
+    raw.as_str().map(|s| s.trim().to_string())
+}
+
+async fn require_non_anonymous_caller(
+    state: &AppState,
+    token: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
+    let Some(tok) = token.filter(|t| !t.trim().is_empty()) else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Missing authentication token for shared account resolution.".into(),
+        ));
+    };
+    let user = verify_token_str(state, tok).await.map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired authentication token.".into(),
+        )
+    })?;
+    if user.is_anonymous {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Anonymous shared sessions cannot assign shared accounts.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn inject_shared_credential_on_connection_json(
+    state: &AppState,
+    conn_val: &mut Value,
+    token: Option<&str>,
+) -> Result<Option<ResolvedSharedCredential>, (StatusCode, String)> {
+    let Some(cred_id) = take_credential_sentinel(conn_val) else {
+        return Ok(None);
+    };
+    if cred_id.is_empty() {
+        return Ok(None);
+    }
+
+    require_non_anonymous_caller(state, token).await?;
+    let cred = resolve_shared_credential(state, &cred_id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let proto = conn_val
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Some(obj) = conn_val.as_object_mut() else {
+        return Ok(None);
+    };
+    let params_val = obj
+        .entry("parameters")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !params_val.is_object() {
+        *params_val = Value::Object(Default::default());
+    }
+    if let Some(params_map) = params_val.as_object_mut() {
+        apply_shared_credential_to_params(&cred, &proto, params_map)
+            .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    }
+
+    Ok(Some(cred))
+}
+
+async fn inject_shared_credentials_on_patch_array(
+    state: &AppState,
+    patch_val: &mut Value,
+    token: Option<&str>,
+) -> Result<Vec<PatchCredentialAction>, (StatusCode, String)> {
+    let Some(arr) = patch_val.as_array_mut() else {
+        return Ok(Vec::new());
+    };
+
+    let mut actions = Vec::with_capacity(arr.len());
+    let mut verified_caller = false;
+    let mut cred_cache: HashMap<String, ResolvedSharedCredential> = HashMap::new();
+
+    for item in arr.iter_mut() {
+        let Some(op_obj) = item.as_object_mut() else {
+            actions.push(PatchCredentialAction::NoChange);
+            continue;
+        };
+        let op = op_obj
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let path_id = op_obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| p.trim_start_matches('/').trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if op == "remove" {
+            if let Some(id) = path_id {
+                actions.push(PatchCredentialAction::Unbind { path_id: id });
+            } else {
+                actions.push(PatchCredentialAction::NoChange);
+            }
+            continue;
+        }
+
+        if matches!(op.as_str(), "add" | "replace") {
+            if let Some(conn_val) = op_obj.get_mut("value") {
+                if let Some(cred_id) = take_credential_sentinel(conn_val) {
+                    if !cred_id.is_empty() {
+                        if !verified_caller {
+                            require_non_anonymous_caller(state, token).await?;
+                            verified_caller = true;
+                        }
+                        let cred = if let Some(cached) = cred_cache.get(&cred_id) {
+                            cached.clone()
+                        } else {
+                            let loaded = resolve_shared_credential(state, &cred_id)
+                                .await
+                                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+                            cred_cache.insert(cred_id.clone(), loaded.clone());
+                            loaded
+                        };
+
+                        let proto = conn_val
+                            .get("protocol")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if let Some(obj) = conn_val.as_object_mut() {
+                            let params_val = obj
+                                .entry("parameters")
+                                .or_insert_with(|| Value::Object(Default::default()));
+                            if !params_val.is_object() {
+                                *params_val = Value::Object(Default::default());
+                            }
+                            if let Some(params_map) = params_val.as_object_mut() {
+                                apply_shared_credential_to_params(&cred, &proto, params_map)
+                                    .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+                            }
+                        }
+
+                        actions.push(PatchCredentialAction::Bind {
+                            path_id,
+                            cred_id: cred.id,
+                        });
+                        continue;
+                    }
+                }
+                if op == "replace" {
+                    if let Some(id) = path_id {
+                        actions.push(PatchCredentialAction::Unbind { path_id: id });
+                        continue;
+                    }
+                }
+            }
+        }
+
+        actions.push(PatchCredentialAction::NoChange);
+    }
+
+    Ok(actions)
 }
 
 fn is_allowed_protocol(proto: &str) -> bool {
@@ -1770,6 +2085,7 @@ async fn audit_data_mutation(
 
     match (method, resource, seg_refs.len()) {
         (&Method::DELETE, "connections", 5) => {
+            remove_connection_credential_binding(state, ds, seg_refs[4]).await;
             record_audit_event(
                 state,
                 "CONNECTION_DELETED",
@@ -2360,5 +2676,41 @@ mod tests {
         });
         sanitize_rdp_sftp_on_connection_json(&mut ssh_conn);
         assert_eq!(ssh_conn["parameters"]["enable-sftp"], "true");
+    }
+
+    #[test]
+    fn extracts_credential_sentinel_and_redacts_bound_secrets() {
+        let mut conn = json!({
+            "name": "web-01",
+            "protocol": "ssh",
+            "parameters": {
+                "hostname": "10.0.0.11",
+                "__credential_id": "cred-abc-123"
+            }
+        });
+        assert_eq!(
+            take_credential_sentinel(&mut conn),
+            Some("cred-abc-123".to_string())
+        );
+        assert!(!conn["parameters"]
+            .as_object()
+            .unwrap()
+            .contains_key("__credential_id"));
+
+        let mut raw_params = json!({
+            "hostname": "10.0.0.11",
+            "port": "22",
+            "username": "ubuntu",
+            "password": "secret-password",
+            "private-key": "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "passphrase": "secret-passphrase"
+        });
+        redact_shared_credential_secrets(&mut raw_params);
+        let obj = raw_params.as_object().unwrap();
+        assert_eq!(obj["username"], "ubuntu");
+        assert_eq!(obj["hostname"], "10.0.0.11");
+        assert!(!obj.contains_key("password"));
+        assert!(!obj.contains_key("private-key"));
+        assert!(!obj.contains_key("passphrase"));
     }
 }

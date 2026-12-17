@@ -18,6 +18,8 @@ pub enum ApiError {
     NotFound(String),
     #[error("Upstream Guacamole authentication check failed: {0}")]
     UpstreamAuth(String),
+    #[error("{0}")]
+    Internal(String),
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 }
@@ -36,6 +38,10 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             ApiError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
             ApiError::UpstreamAuth(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_AUTH_ERROR"),
+            ApiError::Internal(err) => {
+                tracing::error!(error = %err, "Internal API operation failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
+            }
             ApiError::Database(err) => {
                 tracing::error!(error = %err, "Database operation failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR")

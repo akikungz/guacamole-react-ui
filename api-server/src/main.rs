@@ -118,6 +118,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .delete(routes::templates::delete_template),
         )
         .route(
+            "/credentials",
+            get(routes::credentials::list_credentials)
+                .post(routes::credentials::create_credential),
+        )
+        .route(
+            "/credentials/bindings",
+            get(routes::credentials::list_credential_bindings),
+        )
+        .route(
+            "/credentials/{id}",
+            axum::routing::put(routes::credentials::update_credential)
+                .delete(routes::credentials::delete_credential),
+        )
+        .route(
             "/preferences",
             get(routes::preferences::get_preferences)
                 .put(routes::preferences::update_preferences),

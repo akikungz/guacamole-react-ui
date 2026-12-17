@@ -328,3 +328,88 @@ export function postSessionKeepalive(): Promise<{ ok: boolean; refreshedTunnels:
     method: 'POST',
   })
 }
+
+// ---- Shared Accounts (Central Credential Vault) -----------------------------
+
+/**
+ * Sentinel connection parameter sent when linking a connection to a Shared Account.
+ * The Bastion gateway resolves the encrypted account server-side, injects credentials,
+ * and strips this key before forwarding the connection payload to Apache Guacamole.
+ */
+export const CREDENTIAL_SENTINEL_PARAM = '__credential_id'
+
+export type SharedCredentialAuthType = 'password' | 'ssh-key'
+
+export interface SharedCredential {
+  id: string
+  name: string
+  description: string
+  authType: SharedCredentialAuthType
+  username: string
+  domain: string
+  hasPassword: boolean
+  hasPrivateKey: boolean
+  hasPassphrase: boolean
+  linkedConnections: number
+  createdBy?: string | null
+  updatedBy?: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface UpsertCredentialInput {
+  name: string
+  description?: string
+  authType: SharedCredentialAuthType
+  username: string
+  domain?: string
+  password?: string
+  privateKey?: string
+  passphrase?: string
+  clearPassphrase?: boolean
+}
+
+export function isCredentialCompatibleWithProtocol(
+  credential: Pick<SharedCredential, 'authType'>,
+  protocol: string,
+): boolean {
+  const proto = protocol.trim().toLowerCase()
+  if (credential.authType === 'ssh-key') return proto === 'ssh'
+  return proto === 'ssh' || proto === 'rdp'
+}
+
+export function formatCredentialSummary(cred: Pick<SharedCredential, 'username' | 'domain' | 'authType'>): string {
+  const identity = cred.domain ? `${cred.domain}\\${cred.username}` : cred.username
+  const method = cred.authType === 'ssh-key' ? 'SSH Key' : 'Password'
+  return `${identity} · ${method}`
+}
+
+export function fetchSharedCredentials(): Promise<SharedCredential[]> {
+  return customRequest<SharedCredential[]>('credentials')
+}
+
+export async function fetchCredentialBindings(
+  dataSource: string,
+): Promise<Record<string, string>> {
+  const qs = dataSource ? `?dataSource=${encodeURIComponent(dataSource)}` : ''
+  const res = await customRequest<{ bindings: Record<string, string> }>(`credentials/bindings${qs}`)
+  return res.bindings ?? {}
+}
+
+export function postSharedCredential(input: UpsertCredentialInput): Promise<SharedCredential> {
+  return customRequest<SharedCredential>('credentials', { method: 'POST', json: input })
+}
+
+export function putSharedCredential(
+  id: string,
+  input: UpsertCredentialInput,
+): Promise<SharedCredential> {
+  return customRequest<SharedCredential>(`credentials/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteSharedCredential(id: string): Promise<void> {
+  return customRequest<void>(`credentials/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

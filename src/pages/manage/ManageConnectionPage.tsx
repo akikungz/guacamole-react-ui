@@ -3,6 +3,13 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
+  CREDENTIAL_SENTINEL_PARAM,
+  fetchCredentialBindings,
+  fetchSharedCredentials,
+  formatCredentialSummary,
+  isCredentialCompatibleWithProtocol,
+} from '../../api/customApi'
+import {
   createConnection,
   deleteConnection,
   getConnection,
@@ -14,6 +21,7 @@ import {
 } from '../../api/endpoints'
 import { GuacamoleApiError } from '../../api/http'
 import { AppShell } from '../../components/AppShell'
+import { CredentialEditorModal } from '../../components/CredentialEditorModal'
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -22,7 +30,9 @@ import {
   EyeIcon,
   EyeOffIcon,
   FilmIcon,
+  KeyIcon,
   LayersIcon,
+  LockIcon,
   PlusIcon,
   ShareIcon,
   ShieldIcon,
@@ -61,6 +71,7 @@ export function ManageConnectionPage() {
   const isNew = !id || id === 'new'
   const cloneId = isNew ? searchParams.get('clone') : null
   const templateId = isNew ? searchParams.get('template') : null
+  const presetCredentialId = isNew ? searchParams.get('credential') : null
   const defaultParent = searchParams.get('parent') || 'ROOT'
   const sourceId = isNew ? cloneId : id
 
@@ -84,8 +95,16 @@ export function ManageConnectionPage() {
   const [sshAuthMode, setSshAuthMode] = useState<'password' | 'key'>(() =>
     initialTemplate?.parameters?.['private-key'] ? 'key' : 'password',
   )
+  const [credMode, setCredMode] = useState<'shared' | 'custom'>(() =>
+    presetCredentialId ? 'shared' : 'custom',
+  )
+  const [selectedCredentialId, setSelectedCredentialId] = useState<string>(
+    () => presetCredentialId ?? '',
+  )
+  const [newCredentialModalOpen, setNewCredentialModalOpen] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [hydratedKey, setHydratedKey] = useState<string | null>(null)
+  const [hydratedBindingKey, setHydratedBindingKey] = useState<string | null>(null)
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -122,6 +141,17 @@ export function ManageConnectionPage() {
     enabled: !isNew && Boolean(id),
   })
 
+  const sharedCredsQuery = useQuery({
+    queryKey: ['shared-credentials'],
+    queryFn: fetchSharedCredentials,
+  })
+
+  const bindingsQuery = useQuery({
+    queryKey: ['credential-bindings', dataSource],
+    queryFn: () => fetchCredentialBindings(dataSource),
+    enabled: Boolean(dataSource && sourceId),
+  })
+
   const loadKey = `${dataSource}:${sourceId ?? 'new'}`
   if (connQuery.data && hydratedKey !== loadKey) {
     setHydratedKey(loadKey)
@@ -131,6 +161,18 @@ export function ManageConnectionPage() {
     setParameters(connQuery.data.params)
     setAttributes(connQuery.data.conn.attributes ?? {})
     if (connQuery.data.params['private-key']) setSshAuthMode('key')
+  }
+
+  if (sourceId && bindingsQuery.data && hydratedBindingKey !== loadKey) {
+    setHydratedBindingKey(loadKey)
+    const boundId = bindingsQuery.data[sourceId]
+    if (boundId) {
+      setCredMode('shared')
+      setSelectedCredentialId(boundId)
+    } else if (!presetCredentialId) {
+      setCredMode('custom')
+      setSelectedCredentialId('')
+    }
   }
 
   useEffect(() => {
@@ -174,6 +216,16 @@ export function ManageConnectionPage() {
     return found
   }, [isNew, id, treeData])
 
+  const allCredentials = useMemo(() => sharedCredsQuery.data ?? [], [sharedCredsQuery.data])
+  const compatibleCredentials = useMemo(
+    () => allCredentials.filter((c) => isCredentialCompatibleWithProtocol(c, protocol)),
+    [allCredentials, protocol],
+  )
+  const selectedCredential = useMemo(
+    () => compatibleCredentials.find((c) => c.id === selectedCredentialId) ?? null,
+    [compatibleCredentials, selectedCredentialId],
+  )
+
   const setParam = (key: string, value: string | null) => {
     setParameters((prev) => {
       const next = { ...prev }
@@ -183,10 +235,37 @@ export function ManageConnectionPage() {
     })
   }
 
+  const handleCredModeChange = (nextMode: 'shared' | 'custom') => {
+    if (nextMode === credMode) return
+    setCredMode(nextMode)
+    if (nextMode === 'shared') {
+      if (!selectedCredentialId && compatibleCredentials.length > 0) {
+        setSelectedCredentialId(compatibleCredentials[0].id)
+      }
+    } else {
+      // Clear vault-managed secret slots when switching back to custom one-off credentials.
+      setParameters((prev) => {
+        const next = { ...prev }
+        delete next.password
+        delete next['private-key']
+        delete next.passphrase
+        delete next[CREDENTIAL_SENTINEL_PARAM]
+        return next
+      })
+    }
+  }
+
   const handleProtocolChange = (nextProto: string) => {
     if (!isAllowedProtocol(nextProto)) return
     const prevDefaultPort = DEFAULT_PORTS[protocol]
     setProtocol(nextProto)
+    if (credMode === 'shared' && selectedCredentialId) {
+      const current = allCredentials.find((c) => c.id === selectedCredentialId)
+      if (current && !isCredentialCompatibleWithProtocol(current, nextProto)) {
+        const fallback = allCredentials.find((c) => isCredentialCompatibleWithProtocol(c, nextProto))
+        setSelectedCredentialId(fallback?.id ?? '')
+      }
+    }
     setParameters((prev) => {
       const next = { ...prev }
       // Update port automatically if it was empty or still the previous protocol's default port.
@@ -214,6 +293,10 @@ export function ManageConnectionPage() {
       setError('Hostname or IP address is required.')
       return
     }
+    if (credMode === 'shared' && !selectedCredential) {
+      setError('Select a shared account or switch to custom credentials.')
+      return
+    }
 
     setSaving(true)
     setError(null)
@@ -221,6 +304,16 @@ export function ManageConnectionPage() {
       const mergedParams: Record<string, string | null | undefined> = { ...parameters }
       if (!mergedParams.port && DEFAULT_PORTS[protocol]) {
         mergedParams.port = DEFAULT_PORTS[protocol]
+      }
+      if (credMode === 'shared' && selectedCredential) {
+        delete mergedParams.username
+        delete mergedParams.password
+        delete mergedParams['private-key']
+        delete mergedParams.passphrase
+        if (protocol === 'rdp') delete mergedParams.domain
+        mergedParams[CREDENTIAL_SENTINEL_PARAM] = selectedCredential.id
+      } else {
+        delete mergedParams[CREDENTIAL_SENTINEL_PARAM]
       }
       // Enforce mandatory session recording and RDP SFTP hygiene automatically.
       const finalParams = enforceDefaultRecording(mergedParams, protocol)
@@ -246,6 +339,8 @@ export function ManageConnectionPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin-connection-tree'] })
       await queryClient.invalidateQueries({ queryKey: ['connection-trees'] })
       await queryClient.invalidateQueries({ queryKey: ['connection-detail'] })
+      await queryClient.invalidateQueries({ queryKey: ['shared-credentials'] })
+      await queryClient.invalidateQueries({ queryKey: ['credential-bindings'] })
       navigate(backHref)
     } catch (err) {
       setError(err instanceof GuacamoleApiError ? err.message : 'Unable to save connection.')
@@ -464,89 +559,213 @@ export function ManageConnectionPage() {
               </div>
             </div>
 
-            {/* SSH credentials */}
+            {/* Credential source selector: Shared Account (central vault) vs Custom one-off */}
+            <div className="space-y-3 border-t hairline pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-ink-300">Login account</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    id="inline-new-shared-account-btn"
+                    type="button"
+                    onClick={() => setNewCredentialModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-ink-900/90 px-2.5 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/30 hover:bg-ink-800"
+                  >
+                    <PlusIcon className="w-3 h-3" />
+                    New shared account
+                  </button>
+                  <Link
+                    to={`/settings/${ds}/credentials`}
+                    className="text-[0.6875rem] text-ink-400 hover:text-ink-200"
+                  >
+                    Manage vault →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                <button
+                  id="cred-mode-custom-btn"
+                  type="button"
+                  onClick={() => handleCredModeChange('custom')}
+                  className={clsx(
+                    'rounded-md py-1.5 px-3 text-xs font-medium transition-colors',
+                    credMode === 'custom'
+                      ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                      : 'text-ink-400 hover:text-ink-200',
+                  )}
+                >
+                  Custom credentials
+                </button>
+                <button
+                  id="cred-mode-shared-btn"
+                  type="button"
+                  onClick={() => handleCredModeChange('shared')}
+                  className={clsx(
+                    'inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 px-3 text-xs font-medium transition-colors',
+                    credMode === 'shared'
+                      ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                      : 'text-ink-400 hover:text-ink-200',
+                  )}
+                >
+                  <KeyIcon className="w-3.5 h-3.5" />
+                  <span>Shared account ({compatibleCredentials.length})</span>
+                </button>
+              </div>
+
+              {credMode === 'shared' && (
+                <div className="space-y-3 rounded-xl bg-ink-950/60 p-3.5 border hairline">
+                  {compatibleCredentials.length === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+                      <div className="text-xs text-ink-300">
+                        No {protocolLabel(protocol)}-compatible shared accounts exist yet.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setNewCredentialModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-avocado-500 px-3 py-1.5 text-xs font-semibold hover:bg-avocado-400"
+                      >
+                        <PlusIcon className="w-3.5 h-3.5" />
+                        Create shared account
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label
+                          htmlFor="conn-shared-credential"
+                          className="block text-xs font-medium text-ink-300 mb-1.5"
+                        >
+                          Select shared account <span className="text-danger-400">*</span>
+                        </label>
+                        <select
+                          id="conn-shared-credential"
+                          value={selectedCredential?.id ?? ''}
+                          onChange={(e) => setSelectedCredentialId(e.target.value)}
+                          className="field"
+                        >
+                          <option value="">— Choose a shared account —</option>
+                          {compatibleCredentials.map((cred) => (
+                            <option key={cred.id} value={cred.id}>
+                              {cred.name} ({formatCredentialSummary(cred)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {selectedCredential && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ink-900/90 px-3 py-2 text-xs border hairline">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 font-mono text-ink-100">
+                              <KeyIcon className="w-3.5 h-3.5 text-avocado-400" />
+                              {selectedCredential.domain && protocol === 'rdp'
+                                ? `${selectedCredential.domain}\\${selectedCredential.username}`
+                                : selectedCredential.username}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded bg-ink-800 px-1.5 py-0.5 text-[0.6875rem] text-ink-300">
+                              <LockIcon className="w-3 h-3 text-avocado-400" />
+                              {selectedCredential.authType === 'ssh-key'
+                                ? 'SSH Private Key'
+                                : 'Password'}
+                            </span>
+                          </div>
+                          <span className="text-[0.6875rem] text-ink-400">
+                            Live-synced — updates to this account apply automatically
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* SSH credentials & options */}
             {protocol === 'ssh' && (
               <div className="space-y-4 pt-1">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
-                      Username
-                    </label>
-                    <input
-                      id="param-username"
-                      type="text"
-                      value={parameters.username ?? ''}
-                      onChange={(e) => setParam('username', e.target.value)}
-                      placeholder="Leave blank to prompt at login"
-                      className="field"
-                    />
-                  </div>
-                  <div>
-                    <div className="text-xs font-medium text-ink-300 mb-1.5">Authentication method</div>
-                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
-                      <button
-                        type="button"
-                        onClick={() => setSshAuthMode('password')}
-                        className={clsx(
-                          'rounded-md py-1.5 text-xs font-medium transition-colors',
-                          sshAuthMode === 'password'
-                            ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
-                            : 'text-ink-400 hover:text-ink-200',
-                        )}
-                      >
-                        Password
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSshAuthMode('key')}
-                        className={clsx(
-                          'rounded-md py-1.5 text-xs font-medium transition-colors',
-                          sshAuthMode === 'key'
-                            ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
-                            : 'text-ink-400 hover:text-ink-200',
-                        )}
-                      >
-                        SSH Private Key
-                      </button>
+                {credMode === 'custom' && (
+                  <>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
+                          Username
+                        </label>
+                        <input
+                          id="param-username"
+                          type="text"
+                          value={parameters.username ?? ''}
+                          onChange={(e) => setParam('username', e.target.value)}
+                          placeholder="Leave blank to prompt at login"
+                          className="field"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium text-ink-300 mb-1.5">Authentication method</div>
+                        <div className="grid grid-cols-2 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                          <button
+                            type="button"
+                            onClick={() => setSshAuthMode('password')}
+                            className={clsx(
+                              'rounded-md py-1.5 text-xs font-medium transition-colors',
+                              sshAuthMode === 'password'
+                                ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                                : 'text-ink-400 hover:text-ink-200',
+                            )}
+                          >
+                            Password
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSshAuthMode('key')}
+                            className={clsx(
+                              'rounded-md py-1.5 text-xs font-medium transition-colors',
+                              sshAuthMode === 'key'
+                                ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                                : 'text-ink-400 hover:text-ink-200',
+                            )}
+                          >
+                            SSH Private Key
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
 
-                {sshAuthMode === 'password' ? (
-                  <PasswordField
-                    id="param-password"
-                    label="Password"
-                    value={parameters.password ?? ''}
-                    placeholder="Leave blank to prompt at login"
-                    shown={showPassword}
-                    onToggle={() => setShowPassword((s) => !s)}
-                    onChange={(v) => setParam('password', v)}
-                  />
-                ) : (
-                  <div className="space-y-3">
-                    <div>
-                      <label htmlFor="param-private-key" className="block text-xs font-medium text-ink-300 mb-1.5">
-                        Private key (OpenSSH / PEM)
-                      </label>
-                      <textarea
-                        id="param-private-key"
-                        rows={4}
-                        value={parameters['private-key'] ?? ''}
-                        onChange={(e) => setParam('private-key', e.target.value)}
-                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                        className="field font-mono text-xs resize-y"
+                    {sshAuthMode === 'password' ? (
+                      <PasswordField
+                        id="param-password"
+                        label="Password"
+                        value={parameters.password ?? ''}
+                        placeholder="Leave blank to prompt at login"
+                        shown={showPassword}
+                        onToggle={() => setShowPassword((s) => !s)}
+                        onChange={(v) => setParam('password', v)}
                       />
-                    </div>
-                    <PasswordField
-                      id="param-passphrase"
-                      label="Key passphrase (optional)"
-                      value={parameters.passphrase ?? ''}
-                      placeholder="Only if key is encrypted"
-                      shown={showPassword}
-                      onToggle={() => setShowPassword((s) => !s)}
-                      onChange={(v) => setParam('passphrase', v)}
-                    />
-                  </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div>
+                          <label htmlFor="param-private-key" className="block text-xs font-medium text-ink-300 mb-1.5">
+                            Private key (OpenSSH / PEM)
+                          </label>
+                          <textarea
+                            id="param-private-key"
+                            rows={4}
+                            value={parameters['private-key'] ?? ''}
+                            onChange={(e) => setParam('private-key', e.target.value)}
+                            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                            className="field font-mono text-xs resize-y"
+                          />
+                        </div>
+                        <PasswordField
+                          id="param-passphrase"
+                          label="Key passphrase (optional)"
+                          value={parameters.passphrase ?? ''}
+                          placeholder="Only if key is encrypted"
+                          shown={showPassword}
+                          onToggle={() => setShowPassword((s) => !s)}
+                          onChange={(v) => setParam('passphrase', v)}
+                        />
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <label className="inline-flex items-center gap-2.5 text-xs text-ink-200 cursor-pointer pt-1">
@@ -561,46 +780,48 @@ export function ManageConnectionPage() {
               </div>
             )}
 
-            {/* RDP credentials */}
+            {/* RDP credentials & options */}
             {protocol === 'rdp' && (
               <div className="space-y-4 pt-1">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div>
-                    <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
-                      Username
-                    </label>
-                    <input
-                      id="param-username"
-                      type="text"
-                      value={parameters.username ?? ''}
-                      onChange={(e) => setParam('username', e.target.value)}
-                      placeholder="Administrator"
-                      className="field"
+                {credMode === 'custom' && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label htmlFor="param-username" className="block text-xs font-medium text-ink-300 mb-1.5">
+                        Username
+                      </label>
+                      <input
+                        id="param-username"
+                        type="text"
+                        value={parameters.username ?? ''}
+                        onChange={(e) => setParam('username', e.target.value)}
+                        placeholder="Administrator"
+                        className="field"
+                      />
+                    </div>
+                    <PasswordField
+                      id="param-password"
+                      label="Password"
+                      value={parameters.password ?? ''}
+                      placeholder="Leave blank to prompt"
+                      shown={showPassword}
+                      onToggle={() => setShowPassword((s) => !s)}
+                      onChange={(v) => setParam('password', v)}
                     />
+                    <div>
+                      <label htmlFor="param-domain" className="block text-xs font-medium text-ink-300 mb-1.5">
+                        Domain (optional)
+                      </label>
+                      <input
+                        id="param-domain"
+                        type="text"
+                        value={parameters.domain ?? ''}
+                        onChange={(e) => setParam('domain', e.target.value)}
+                        placeholder="CORP"
+                        className="field"
+                      />
+                    </div>
                   </div>
-                  <PasswordField
-                    id="param-password"
-                    label="Password"
-                    value={parameters.password ?? ''}
-                    placeholder="Leave blank to prompt"
-                    shown={showPassword}
-                    onToggle={() => setShowPassword((s) => !s)}
-                    onChange={(v) => setParam('password', v)}
-                  />
-                  <div>
-                    <label htmlFor="param-domain" className="block text-xs font-medium text-ink-300 mb-1.5">
-                      Domain (optional)
-                    </label>
-                    <input
-                      id="param-domain"
-                      type="text"
-                      value={parameters.domain ?? ''}
-                      onChange={(e) => setParam('domain', e.target.value)}
-                      placeholder="CORP"
-                      className="field"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-end">
                   <div>
@@ -954,6 +1175,19 @@ export function ManageConnectionPage() {
           parameters={stripRecordingParams(parameters)}
           attributes={attributes}
           onClose={() => setSaveTemplateOpen(false)}
+        />
+      )}
+
+      {newCredentialModalOpen && (
+        <CredentialEditorModal
+          credential={null}
+          defaultAuthType={protocol === 'ssh' && sshAuthMode === 'key' ? 'ssh-key' : 'password'}
+          restrictProtocol={protocol}
+          onClose={() => setNewCredentialModalOpen(false)}
+          onSaved={(created) => {
+            setCredMode('shared')
+            setSelectedCredentialId(created.id)
+          }}
         />
       )}
     </AppShell>

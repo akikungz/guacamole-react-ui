@@ -9,6 +9,7 @@ import {
   ActivityIcon,
   FileTextIcon,
   HistoryIcon,
+  KeyIcon,
   LayersIcon,
   LockIcon,
   MonitorIcon,
@@ -23,6 +24,7 @@ import { useBranding } from '../lib/branding'
 import { AuditLogTab } from './settings/AuditLogTab'
 import { BrandingTab } from './settings/BrandingTab'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
+import { CredentialsTab } from './settings/CredentialsTab'
 import { HistoryTab } from './settings/HistoryTab'
 import { PreferencesTab } from './settings/PreferencesTab'
 import { SecurityTab } from './settings/SecurityTab'
@@ -38,6 +40,7 @@ type SettingsTabId =
   | 'history'
   | 'audit'
   | 'connections'
+  | 'credentials'
   | 'templates'
   | 'users'
   | 'userGroups'
@@ -70,6 +73,10 @@ const SECTION_META: Record<SettingsTabId, { title: string; subtitle: string }> =
   connections: {
     title: 'Connections Inventory',
     subtitle: 'Create, organize, clone, and bulk-import remote connections, groups, and sharing profiles.',
+  },
+  credentials: {
+    title: 'Shared Accounts',
+    subtitle: 'Manage reusable central login accounts (passwords and SSH keys) shared across multiple connections.',
   },
   templates: {
     title: 'Connection Templates',
@@ -128,6 +135,7 @@ export function SettingsPage() {
     rawTab === 'history' ||
     rawTab === 'audit' ||
     rawTab === 'connections' ||
+    rawTab === 'credentials' ||
     rawTab === 'templates' ||
     rawTab === 'users' ||
     rawTab === 'userGroups' ||
@@ -146,6 +154,7 @@ export function SettingsPage() {
     (activeTab === 'audit' && isSystemAdmin) ||
     (activeTab === 'history' && isAdmin) ||
     (activeTab === 'connections' && canManageConnections) ||
+    (activeTab === 'credentials' && canManageConnections) ||
     (activeTab === 'templates' && canManageConnections) ||
     (activeTab === 'users' && canManageUsers) ||
     (activeTab === 'userGroups' && canManageGroups)
@@ -162,6 +171,7 @@ export function SettingsPage() {
     { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
     { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: isSystemAdmin },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
+    { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canManageConnections },
     { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
     { id: 'users', label: 'Users', icon: UserIcon, visible: canManageUsers },
     { id: 'userGroups', label: 'Groups', icon: UsersIcon, visible: canManageGroups },
@@ -270,6 +280,9 @@ export function SettingsPage() {
               {activeTab === 'audit' && <AuditLogTab />}
               {activeTab === 'connections' && (
                 <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
+              )}
+              {activeTab === 'credentials' && (
+                <CredentialsTab dataSource={dataSource} permissions={perms} />
               )}
               {activeTab === 'templates' && (
                 <TemplatesTab dataSource={dataSource} permissions={perms} />

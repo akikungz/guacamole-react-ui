@@ -99,6 +99,7 @@ services:
       PORT: "3001"
       DATABASE_URL: postgres://${POSTGRES_USER:-guacamole_user}:${POSTGRES_PASSWORD:-guacamole_pass}@postgres:5432/${POSTGRES_DB:-guacamole_db}
       GUACAMOLE_URL: http://guacamole:8080/guacamole
+      CREDENTIAL_VAULT_KEY: ${CREDENTIAL_VAULT_KEY:-}
       RUST_LOG: guacamole_custom_api=info,tower_http=info
     networks:
       - default

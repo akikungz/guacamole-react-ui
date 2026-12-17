@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  CREDENTIAL_SENTINEL_PARAM,
+  fetchSharedCredentials,
+  formatCredentialSummary,
+  isCredentialCompatibleWithProtocol,
+} from '../api/customApi'
 import { getConnectionTree, patchConnections } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import type { Connection, ConnectionGroup, PatchOperation } from '../api/types'
 import { AppShell } from '../components/AppShell'
 import { enforceDefaultRecording, isAllowedProtocol } from '../lib/connectionPolicy'
-import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, UploadIcon } from '../components/Icons'
+import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, KeyIcon, UploadIcon } from '../components/Icons'
 import { ProtocolBadge } from '../components/ProtocolBadge'
 
 interface ImportedConnectionRow {
@@ -159,6 +165,7 @@ export function ImportConnectionsPage() {
   const [filename, setFilename] = useState<string | null>(null)
   const [rows, setRows] = useState<ImportedConnectionRow[]>([])
   const [duplicateMode, setDuplicateMode] = useState<DuplicateMode>('reject')
+  const [selectedCredentialId, setSelectedCredentialId] = useState('')
   const [parseError, setParseError] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [resultMsg, setResultMsg] = useState<string | null>(null)
@@ -168,6 +175,12 @@ export function ImportConnectionsPage() {
     queryKey: ['admin-connection-tree', dataSource],
     queryFn: ({ signal }) => getConnectionTree(dataSource, signal),
   })
+
+  const sharedCredsQuery = useQuery({
+    queryKey: ['shared-credentials'],
+    queryFn: fetchSharedCredentials,
+  })
+  const sharedCredentials = sharedCredsQuery.data ?? []
 
   useEffect(() => {
     document.title = 'Import connections · Guacamole'
@@ -197,10 +210,27 @@ export function ImportConnectionsPage() {
       const patches: PatchOperation[] = []
       let skipped = 0
 
+      const selectedCred = selectedCredentialId
+        ? sharedCredentials.find((c) => c.id === selectedCredentialId) ?? null
+        : null
+
       for (const row of rows) {
         if (row.error) throw new Error(`Row "${row.name || '(unnamed)'}": ${row.error}`)
         const parentId = groupPathToId.get(row.group) ?? 'ROOT'
         const existing = existingByGroupAndName.get(`${parentId}\0${row.name}`)
+
+        const rowParams: Record<string, string> = { ...row.parameters }
+        if (
+          selectedCred &&
+          isCredentialCompatibleWithProtocol(selectedCred, row.protocol) &&
+          !rowParams.password &&
+          !rowParams['private-key'] &&
+          !rowParams[CREDENTIAL_SENTINEL_PARAM]
+        ) {
+          delete rowParams.username
+          if (row.protocol === 'rdp') delete rowParams.domain
+          rowParams[CREDENTIAL_SENTINEL_PARAM] = selectedCred.id
+        }
 
         if (existing) {
           if (duplicateMode === 'ignore') {
@@ -218,7 +248,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: enforceDefaultRecording(row.parameters, row.protocol),
+              parameters: enforceDefaultRecording(rowParams, row.protocol),
               attributes: row.attributes,
             },
           })
@@ -230,7 +260,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: enforceDefaultRecording(row.parameters, row.protocol),
+              parameters: enforceDefaultRecording(rowParams, row.protocol),
               attributes: row.attributes,
             },
           })
@@ -242,6 +272,8 @@ export function ImportConnectionsPage() {
       }
       await queryClient.invalidateQueries({ queryKey: ['admin-connection-tree'] })
       await queryClient.invalidateQueries({ queryKey: ['connection-trees'] })
+      await queryClient.invalidateQueries({ queryKey: ['shared-credentials'] })
+      await queryClient.invalidateQueries({ queryKey: ['credential-bindings'] })
       setResultMsg(
         `Imported ${patches.length} ${patches.length === 1 ? 'connection' : 'connections'}` +
           (skipped ? ` (${skipped} skipped)` : '') +
@@ -313,17 +345,44 @@ export function ImportConnectionsPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-ink-400">If connection already exists:</span>
-              <select
-                value={duplicateMode}
-                onChange={(e) => setDuplicateMode(e.target.value as DuplicateMode)}
-                className="field py-1.5 text-xs w-auto"
-              >
-                <option value="reject">Reject import</option>
-                <option value="replace">Replace existing</option>
-                <option value="ignore">Skip duplicates</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <div className="flex items-center gap-2">
+                <label htmlFor="import-dup-mode" className="text-ink-400">
+                  If connection already exists:
+                </label>
+                <select
+                  id="import-dup-mode"
+                  value={duplicateMode}
+                  onChange={(e) => setDuplicateMode(e.target.value as DuplicateMode)}
+                  className="field py-1.5 text-xs w-auto"
+                >
+                  <option value="reject">Reject import</option>
+                  <option value="replace">Replace existing</option>
+                  <option value="ignore">Skip duplicates</option>
+                </select>
+              </div>
+
+              {sharedCredentials.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="import-shared-cred" className="text-ink-400 inline-flex items-center gap-1">
+                    <KeyIcon className="w-3.5 h-3.5 text-avocado-400" />
+                    Shared account:
+                  </label>
+                  <select
+                    id="import-shared-cred"
+                    value={selectedCredentialId}
+                    onChange={(e) => setSelectedCredentialId(e.target.value)}
+                    className="field py-1.5 text-xs w-auto"
+                  >
+                    <option value="">None (use file credentials)</option>
+                    {sharedCredentials.map((cred) => (
+                      <option key={cred.id} value={cred.id}>
+                        {cred.name} ({formatCredentialSummary(cred)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <button

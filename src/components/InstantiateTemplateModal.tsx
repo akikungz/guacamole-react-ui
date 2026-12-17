@@ -2,13 +2,20 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
+import {
+  CREDENTIAL_SENTINEL_PARAM,
+  fetchSharedCredentials,
+  formatCredentialSummary,
+  isCredentialCompatibleWithProtocol,
+} from '../api/customApi'
 import { getConnectionTree, patchConnections } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import type { PatchOperation } from '../api/types'
 import { flattenGroupOptions } from '../lib/adminHelpers'
 import { enforceDefaultRecording } from '../lib/connectionPolicy'
 import type { ConnectionTemplate } from '../lib/connectionTemplates'
-import { AlertTriangleIcon, CheckIcon, ExternalLinkIcon, XIcon } from './Icons'
+import { CredentialEditorModal } from './CredentialEditorModal'
+import { AlertTriangleIcon, CheckIcon, ExternalLinkIcon, KeyIcon, PlusIcon, XIcon } from './Icons'
 import { ProtocolBadge } from './ProtocolBadge'
 
 type CloneMode = 'single' | 'sequence' | 'list'
@@ -44,6 +51,8 @@ export function InstantiateTemplateModal({
 
   // Shared optional overrides
   const [port, setPort] = useState(template.parameters.port ?? '')
+  const [selectedCredentialId, setSelectedCredentialId] = useState('')
+  const [newCredentialOpen, setNewCredentialOpen] = useState(false)
   const [username, setUsername] = useState(template.parameters.username ?? '')
   const [password, setPassword] = useState(template.parameters.password ?? '')
 
@@ -71,6 +80,19 @@ export function InstantiateTemplateModal({
     queryKey: ['admin-connection-tree', dataSource],
     queryFn: ({ signal }) => getConnectionTree(dataSource, signal),
   })
+
+  const sharedCredsQuery = useQuery({
+    queryKey: ['shared-credentials'],
+    queryFn: fetchSharedCredentials,
+  })
+
+  const compatibleCredentials = useMemo(
+    () =>
+      (sharedCredsQuery.data ?? []).filter((c) =>
+        isCredentialCompatibleWithProtocol(c, template.protocol),
+      ),
+    [sharedCredsQuery.data, template.protocol],
+  )
 
   const groupOptions = useMemo(
     () => (treeQuery.data ? flattenGroupOptions(treeQuery.data) : [{ id: 'ROOT', label: 'ROOT (Top level)' }]),
@@ -136,8 +158,17 @@ export function InstantiateTemplateModal({
         const params: Record<string, string> = { ...template.parameters }
         if (item.hostname) params.hostname = item.hostname
         if (item.port) params.port = item.port
-        if (item.username) params.username = item.username
-        if (password) params.password = password
+        if (selectedCredentialId) {
+          delete params.username
+          delete params.password
+          delete params['private-key']
+          delete params.passphrase
+          if (template.protocol.trim().toLowerCase() === 'rdp') delete params.domain
+          params[CREDENTIAL_SENTINEL_PARAM] = selectedCredentialId
+        } else {
+          if (item.username) params.username = item.username
+          if (password) params.password = password
+        }
         return {
           op: 'add',
           path: '/',
@@ -154,6 +185,8 @@ export function InstantiateTemplateModal({
       await patchConnections(dataSource, patches)
       await queryClient.invalidateQueries({ queryKey: ['admin-connection-tree'] })
       await queryClient.invalidateQueries({ queryKey: ['connection-trees'] })
+      await queryClient.invalidateQueries({ queryKey: ['shared-credentials'] })
+      await queryClient.invalidateQueries({ queryKey: ['credential-bindings'] })
       setCreatedCount(patches.length)
       onCreated?.(patches.length)
     } catch (err) {
@@ -407,34 +440,67 @@ export function InstantiateTemplateModal({
               )}
 
               {/* Shared credentials override */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="inst-user" className="block text-xs font-medium text-ink-300 mb-1.5">
-                    Username (optional)
+              <div className="space-y-3 rounded-xl bg-ink-950/50 p-4 ring-1 ring-white/7">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="inst-shared-cred" className="text-xs font-medium text-ink-300 inline-flex items-center gap-1.5">
+                    <KeyIcon className="w-3.5 h-3.5 text-avocado-400" />
+                    Shared login account
                   </label>
-                  <input
-                    id="inst-user"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Inherited from template or prompt"
-                    className="field py-2 text-sm"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setNewCredentialOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-ink-900 px-2.5 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/30 hover:bg-ink-800"
+                  >
+                    <PlusIcon className="w-3 h-3" />
+                    New shared account
+                  </button>
                 </div>
-                <div>
-                  <label htmlFor="inst-pass" className="block text-xs font-medium text-ink-300 mb-1.5">
-                    Password (optional)
-                  </label>
-                  <input
-                    id="inst-pass"
-                    type="password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Leave blank to prompt or inherit"
-                    className="field py-2 text-sm"
-                  />
-                </div>
+
+                <select
+                  id="inst-shared-cred"
+                  value={selectedCredentialId}
+                  onChange={(e) => setSelectedCredentialId(e.target.value)}
+                  className="field py-2 text-sm"
+                >
+                  <option value="">None — use template or custom override below</option>
+                  {compatibleCredentials.map((cred) => (
+                    <option key={cred.id} value={cred.id}>
+                      {cred.name} ({formatCredentialSummary(cred)})
+                    </option>
+                  ))}
+                </select>
+
+                {!selectedCredentialId && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-1">
+                    <div>
+                      <label htmlFor="inst-user" className="block text-xs font-medium text-ink-300 mb-1.5">
+                        Username (optional)
+                      </label>
+                      <input
+                        id="inst-user"
+                        type="text"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="Inherited from template or prompt"
+                        className="field py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="inst-pass" className="block text-xs font-medium text-ink-300 mb-1.5">
+                        Password (optional)
+                      </label>
+                      <input
+                        id="inst-pass"
+                        type="password"
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Leave blank to prompt or inherit"
+                        className="field py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Preview table for batch modes */}
@@ -515,6 +581,15 @@ export function InstantiateTemplateModal({
           </div>
         )}
       </div>
+
+      {newCredentialOpen && (
+        <CredentialEditorModal
+          credential={null}
+          restrictProtocol={template.protocol}
+          onClose={() => setNewCredentialOpen(false)}
+          onSaved={(saved) => setSelectedCredentialId(saved.id)}
+        />
+      )}
     </div>
   )
 }

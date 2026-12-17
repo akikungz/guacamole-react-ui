@@ -11,6 +11,7 @@ import {
   ExternalLinkIcon,
   FileTextIcon,
   HistoryIcon,
+  KeyIcon,
   LayersIcon,
   MonitorIcon,
   PaletteIcon,
@@ -142,6 +143,14 @@ export function CommandPalette({
               subtitle: 'Administration',
               href: `/settings/${encodedDs}/connections`,
               icon: ServerIcon,
+            },
+            {
+              id: 'nav-credentials',
+              group: 'Navigation' as const,
+              title: 'Shared Accounts',
+              subtitle: 'Central login vault',
+              href: `/settings/${encodedDs}/credentials`,
+              icon: KeyIcon,
             },
             {
               id: 'nav-templates',

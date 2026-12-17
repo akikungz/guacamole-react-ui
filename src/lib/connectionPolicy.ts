@@ -22,6 +22,7 @@ export const HIDDEN_RECORDING_KEYS = new Set([
   'typescript-name',
   'create-typescript-path',
   'typescript-write-existing',
+  '__credential_id',
 ])
 
 /**

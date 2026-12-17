@@ -1,6 +1,11 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import {
+  fetchCredentialBindings,
+  fetchSharedCredentials,
+  type SharedCredential,
+} from '../../api/customApi'
 import { getConnectionTree } from '../../api/endpoints'
 import type { Connection, ConnectionGroup, Permissions } from '../../api/types'
 import {
@@ -9,6 +14,7 @@ import {
   EditIcon,
   ExternalLinkIcon,
   FolderIcon,
+  KeyIcon,
   LayersIcon,
   PlusIcon,
   SearchIcon,
@@ -30,6 +36,21 @@ export function ConnectionsAdminTab({
     queryKey: ['admin-connection-tree', dataSource],
     queryFn: ({ signal }) => getConnectionTree(dataSource, signal),
   })
+  const credsQuery = useQuery({
+    queryKey: ['shared-credentials'],
+    queryFn: fetchSharedCredentials,
+  })
+  const bindingsQuery = useQuery({
+    queryKey: ['credential-bindings', dataSource],
+    queryFn: () => fetchCredentialBindings(dataSource),
+  })
+
+  const credMap = useMemo(() => {
+    const map = new Map<string, SharedCredential>()
+    for (const c of credsQuery.data ?? []) map.set(c.id, c)
+    return map
+  }, [credsQuery.data])
+  const bindings = bindingsQuery.data ?? {}
 
   const sys = new Set(permissions?.systemPermissions ?? [])
   const canCreateConn = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION')
@@ -59,6 +80,15 @@ export function ConnectionsAdminTab({
             >
               <PlusIcon className="w-3.5 h-3.5" />
               New connection
+            </Link>
+          )}
+          {canCreateConn && (
+            <Link
+              to={`/settings/${encodeURIComponent(dataSource)}/credentials`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-ink-850 px-3.5 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/8 hover:bg-ink-800"
+            >
+              <KeyIcon className="w-3.5 h-3.5 text-avocado-400" />
+              Shared accounts
             </Link>
           )}
           {canCreateConn && (
@@ -114,6 +144,8 @@ export function ConnectionsAdminTab({
               depth={0}
               search={search}
               canCreateConn={canCreateConn}
+              credMap={credMap}
+              bindings={bindings}
             />
           ))}
           {(root.childConnectionGroups ?? []).map((grp) => (
@@ -124,6 +156,8 @@ export function ConnectionsAdminTab({
               depth={0}
               search={search}
               canCreateConn={canCreateConn}
+              credMap={credMap}
+              bindings={bindings}
             />
           ))}
         </div>
@@ -152,15 +186,24 @@ function AdminConnRow({
   depth,
   search,
   canCreateConn,
+  credMap,
+  bindings,
 }: {
   dataSource: string
   connection: Connection
   depth: number
   search: string
   canCreateConn: boolean
+  credMap: Map<string, SharedCredential>
+  bindings: Record<string, string>
 }) {
   const profiles = connection.sharingProfiles ?? []
-  const selfOk = matches(connection.name, search) || matches(connection.protocol, search)
+  const boundCredId = bindings[connection.identifier]
+  const boundCred = boundCredId ? credMap.get(boundCredId) : undefined
+  const selfOk =
+    matches(connection.name, search) ||
+    matches(connection.protocol, search) ||
+    (boundCred ? matches(boundCred.name, search) || matches(boundCred.username, search) : false)
   const matchingProfiles = profiles.filter((p) => selfOk || matches(p.name, search))
   if (!selfOk && matchingProfiles.length === 0) return null
 
@@ -183,6 +226,15 @@ function AdminConnRow({
             {connection.name}
           </span>
           <ProtocolBadge protocol={connection.protocol} />
+          {boundCred && (
+            <span
+              title={`Shared account: ${boundCred.name} (${boundCred.domain ? `${boundCred.domain}\\` : ''}${boundCred.username})`}
+              className="hidden sm:inline-flex items-center gap-1 rounded-md bg-ink-900/90 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-300 ring-1 ring-white/8"
+            >
+              <KeyIcon className="w-3 h-3 text-avocado-400" />
+              <span className="truncate max-w-36">{boundCred.name}</span>
+            </span>
+          )}
         </Link>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -248,12 +300,16 @@ function AdminGroupRow({
   depth,
   search,
   canCreateConn,
+  credMap,
+  bindings,
 }: {
   dataSource: string
   group: ConnectionGroup
   depth: number
   search: string
   canCreateConn: boolean
+  credMap: Map<string, SharedCredential>
+  bindings: Record<string, string>
 }) {
   const [open, setOpen] = useState(true)
   if (!groupMatches(group, search)) return null
@@ -321,6 +377,8 @@ function AdminGroupRow({
               depth={depth + 1}
               search={matches(group.name, search) ? '' : search}
               canCreateConn={canCreateConn}
+              credMap={credMap}
+              bindings={bindings}
             />
           ))}
           {(group.childConnectionGroups ?? []).map((child) => (
@@ -331,6 +389,8 @@ function AdminGroupRow({
               depth={depth + 1}
               search={matches(group.name, search) ? '' : search}
               canCreateConn={canCreateConn}
+              credMap={credMap}
+              bindings={bindings}
             />
           ))}
         </div>

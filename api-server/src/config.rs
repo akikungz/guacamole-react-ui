@@ -1,5 +1,7 @@
 use std::env;
 
+use sha2::{Digest, Sha256};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub host: String,
@@ -18,6 +20,15 @@ pub struct Config {
     pub audit_syslog_addr: Option<String>,
     /// Retention window in days for audit event pruning (minimum enforced: 90 days).
     pub audit_retention_days: u32,
+    /// 256-bit key used to encrypt Shared Account secrets at rest with AES-256-GCM.
+    pub vault_key: [u8; 32],
+}
+
+fn derive_vault_key(material: &str) -> [u8; 32] {
+    let digest = Sha256::digest(material.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
 }
 
 impl Config {
@@ -60,6 +71,14 @@ impl Config {
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(365)
             .max(90);
+        let vault_key = match env::var("CREDENTIAL_VAULT_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(secret) => derive_vault_key(&format!("guac-ui-vault-explicit-v1:{secret}")),
+            None => derive_vault_key(&format!("guac-ui-vault-db-v1:{database_url}")),
+        };
 
         Self {
             host,
@@ -71,6 +90,7 @@ impl Config {
             audit_webhook_url,
             audit_syslog_addr,
             audit_retention_days,
+            vault_key,
         }
     }
 }

@@ -487,6 +487,137 @@ pub struct SessionAccessGrantResponse {
     pub expires_at: i64,
 }
 
+// ---- Shared Accounts (Central Credential Vault) -----------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedCredentialDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub auth_type: String,
+    pub username: String,
+    pub domain: String,
+    pub has_password: bool,
+    pub has_private_key: bool,
+    pub has_passphrase: bool,
+    pub linked_connections: i64,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialBindingsResponse {
+    pub bindings: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertCredentialRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub auth_type: String,
+    pub username: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub private_key: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    #[serde(default)]
+    pub clear_passphrase: bool,
+}
+
+impl UpsertCredentialRequest {
+    pub fn normalized_auth_type(&self) -> String {
+        self.auth_type.trim().to_ascii_lowercase()
+    }
+
+    pub fn validate(&self, is_create: bool) -> Result<(), ApiError> {
+        let trimmed_name = self.name.trim();
+        if trimmed_name.is_empty() || self.name.len() > 160 {
+            return Err(ApiError::BadRequest(
+                "Shared account name must be between 1 and 160 characters.".into(),
+            ));
+        }
+        if self.description.len() > 1000 {
+            return Err(ApiError::BadRequest(
+                "Description must be 1000 characters or fewer.".into(),
+            ));
+        }
+        let auth_type = self.normalized_auth_type();
+        if !matches!(auth_type.as_str(), "password" | "ssh-key") {
+            return Err(ApiError::BadRequest(
+                "authType must be 'password' or 'ssh-key'.".into(),
+            ));
+        }
+        let trimmed_user = self.username.trim();
+        if trimmed_user.is_empty() || self.username.len() > 255 {
+            return Err(ApiError::BadRequest(
+                "Username is required (1–255 characters).".into(),
+            ));
+        }
+        if self.domain.len() > 255 {
+            return Err(ApiError::BadRequest(
+                "Domain must be 255 characters or fewer.".into(),
+            ));
+        }
+        if let Some(pw) = &self.password {
+            if pw.len() > 4096 {
+                return Err(ApiError::BadRequest(
+                    "Password exceeds maximum length (4096 characters).".into(),
+                ));
+            }
+        }
+        if let Some(pk) = &self.private_key {
+            if pk.len() > 32768 {
+                return Err(ApiError::BadRequest(
+                    "SSH private key exceeds maximum length (32 KB).".into(),
+                ));
+            }
+        }
+        if let Some(pp) = &self.passphrase {
+            if pp.len() > 4096 {
+                return Err(ApiError::BadRequest(
+                    "Key passphrase exceeds maximum length (4096 characters).".into(),
+                ));
+            }
+        }
+
+        if is_create {
+            if auth_type == "password" {
+                let has_pw = self
+                    .password
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty());
+                if !has_pw {
+                    return Err(ApiError::BadRequest(
+                        "Password is required when creating a password shared account.".into(),
+                    ));
+                }
+            } else if auth_type == "ssh-key" {
+                let has_pk = self
+                    .private_key
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_pk {
+                    return Err(ApiError::BadRequest(
+                        "SSH private key is required when creating an SSH key shared account."
+                            .into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Helper to decode a JSONB column into a typed map safely.
 pub fn json_to_string_map(value: Value) -> HashMap<String, String> {
     serde_json::from_value(value).unwrap_or_default()

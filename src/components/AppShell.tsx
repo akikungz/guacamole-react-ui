@@ -112,6 +112,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
       history: { group: 'Administration', label: 'Session History' },
       audit: { group: 'Administration', label: 'Audit Log' },
       connections: { group: 'Administration', label: 'Connections Inventory' },
+      credentials: { group: 'Administration', label: 'Shared Accounts' },
       templates: { group: 'Administration', label: 'Templates' },
       users: { group: 'Administration', label: 'Users' },
       userGroups: { group: 'Administration', label: 'User Groups' },
@@ -214,6 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             icon: ServerIcon,
             matchPrefix: `/manage/${encodedDs}/connection`,
           },
+          { to: `/settings/${encodedDs}/credentials`, label: 'Shared Accounts', icon: KeyIcon },
           { to: `/settings/${encodedDs}/templates`, label: 'Templates', icon: LayersIcon },
         ]
       : []),
