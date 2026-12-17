@@ -1,11 +1,11 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { getGlobalHistory, recordingLogUrl } from '../../api/endpoints'
 import type { ConnectionHistoryEntry } from '../../api/types'
 import { currentToken } from '../../api/http'
-import { DownloadIcon, FilmIcon, HistoryIcon, RefreshIcon, SearchIcon } from '../../components/Icons'
+import { AlertTriangleIcon, DownloadIcon, FilmIcon, HistoryIcon, RefreshIcon, SearchIcon } from '../../components/Icons'
 import { formatDateTime, formatDuration } from '../../lib/format'
 import { escapeCsvCell } from '../../lib/csv'
 
@@ -44,18 +44,39 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
   const [page, setPage] = useState(0)
   const pageSize = 25
 
-  const orderParam = `${sortDesc ? '-' : ''}${sortField}`
+  // Apache Guacamole's /history/connections API only supports server-side sorting by `startDate`.
+  // All other columns are sorted client-side so we never trigger 400 Invalid sort property errors.
+  const serverOrder = sortField === 'startDate' && !sortDesc ? 'startDate' : '-startDate'
   const contains = appliedSearch
     .trim()
     .split(/\s+/)
     .filter(Boolean)
 
   const query = useQuery({
-    queryKey: ['history', dataSource, appliedSearch, orderParam],
-    queryFn: () => getGlobalHistory(dataSource, { contains, order: [orderParam] }),
+    queryKey: ['history', dataSource, appliedSearch, serverOrder],
+    queryFn: () => getGlobalHistory(dataSource, { contains, order: [serverOrder] }),
   })
 
-  const entries = query.data ?? []
+  const entries = useMemo(() => {
+    const raw = query.data ?? []
+    if (sortField === 'startDate') return raw
+    const dir = sortDesc ? -1 : 1
+    return [...raw].sort((a, b) => {
+      const av =
+        sortField === 'username'
+          ? (a.username ?? '')
+          : sortField === 'connectionName'
+            ? (a.connectionName ?? '')
+            : (a.remoteHost ?? '')
+      const bv =
+        sortField === 'username'
+          ? (b.username ?? '')
+          : sortField === 'connectionName'
+            ? (b.connectionName ?? '')
+            : (b.remoteHost ?? '')
+      return av.localeCompare(bv, undefined, { sensitivity: 'base' }) * dir
+    })
+  }, [query.data, sortField, sortDesc])
   const totalPages = Math.max(1, Math.ceil(entries.length / pageSize))
   const currentPage = Math.min(page, totalPages - 1)
   const visible = entries.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -119,7 +140,15 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
         </div>
       </div>
 
-      {query.isLoading ? (
+      {query.isError ? (
+        <div role="alert" className="surface px-6 py-8 text-center border-danger-500/30">
+          <AlertTriangleIcon className="mx-auto mb-2.5 w-6 h-6 text-danger-400" />
+          <p className="text-sm font-medium text-danger-400">Failed to load connection history</p>
+          <p className="mt-1 text-xs text-ink-400">
+            {query.error instanceof Error ? query.error.message : 'Unable to query session history.'}
+          </p>
+        </div>
+      ) : query.isLoading ? (
         <div className="surface p-5 space-y-3">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="h-9 rounded-md bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
