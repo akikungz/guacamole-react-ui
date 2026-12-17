@@ -245,7 +245,8 @@ impl FromRequestParts<AppState> for TemplateEditorUser {
         let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
         if !user.can_manage_templates {
             return Err(ApiError::Forbidden(
-                "Connection management permission is required to edit templates.".into(),
+                "Connection creation or administrator permission is required for this action."
+                    .into(),
             ));
         }
         Ok(TemplateEditorUser(user))

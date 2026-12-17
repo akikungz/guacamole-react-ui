@@ -31,6 +31,10 @@ export function ConnectionsAdminTab({
   dataSource: string
   permissions?: Permissions
 }) {
+  const sys = new Set(permissions?.systemPermissions ?? [])
+  const canCreateConn = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION')
+  const canCreateGroup = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION_GROUP')
+
   const [search, setSearch] = useState('')
   const treeQuery = useQuery({
     queryKey: ['admin-connection-tree', dataSource],
@@ -39,10 +43,14 @@ export function ConnectionsAdminTab({
   const credsQuery = useQuery({
     queryKey: ['shared-credentials'],
     queryFn: fetchSharedCredentials,
+    enabled: canCreateConn,
+    retry: false,
   })
   const bindingsQuery = useQuery({
     queryKey: ['credential-bindings', dataSource],
     queryFn: () => fetchCredentialBindings(dataSource),
+    enabled: canCreateConn,
+    retry: false,
   })
 
   const credMap = useMemo(() => {
@@ -51,10 +59,6 @@ export function ConnectionsAdminTab({
     return map
   }, [credsQuery.data])
   const bindings = bindingsQuery.data ?? {}
-
-  const sys = new Set(permissions?.systemPermissions ?? [])
-  const canCreateConn = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION')
-  const canCreateGroup = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION_GROUP')
 
   const root = treeQuery.data
 

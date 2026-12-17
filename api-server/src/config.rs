@@ -22,6 +22,8 @@ pub struct Config {
     pub audit_retention_days: u32,
     /// 256-bit key used to encrypt Shared Account secrets at rest with AES-256-GCM.
     pub vault_key: [u8; 32],
+    /// Whether `CREDENTIAL_VAULT_KEY` was explicitly provided rather than derived from `DATABASE_URL`.
+    pub vault_key_explicit: bool,
 }
 
 fn derive_vault_key(material: &str) -> [u8; 32] {
@@ -71,13 +73,19 @@ impl Config {
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(365)
             .max(90);
-        let vault_key = match env::var("CREDENTIAL_VAULT_KEY")
+        let (vault_key, vault_key_explicit) = match env::var("CREDENTIAL_VAULT_KEY")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
-            Some(secret) => derive_vault_key(&format!("guac-ui-vault-explicit-v1:{secret}")),
-            None => derive_vault_key(&format!("guac-ui-vault-db-v1:{database_url}")),
+            Some(secret) => (
+                derive_vault_key(&format!("guac-ui-vault-explicit-v1:{secret}")),
+                true,
+            ),
+            None => (
+                derive_vault_key(&format!("guac-ui-vault-db-v1:{database_url}")),
+                false,
+            ),
         };
 
         Self {
@@ -91,6 +99,7 @@ impl Config {
             audit_syslog_addr,
             audit_retention_days,
             vault_key,
+            vault_key_explicit,
         }
     }
 }

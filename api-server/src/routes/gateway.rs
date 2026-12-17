@@ -484,6 +484,22 @@ fn parse_tunnel_params(raw: &str) -> TunnelParams {
     }
 }
 
+fn sanitize_ws_header_val(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| c != '\r' && c != '\n' && (c == '\t' || !c.is_control()))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn is_valid_ws_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+        })
+}
+
 /// GET /websocket-tunnel
 /// Enforces access grants and idle timeouts in-flight over WebSocket tunnel connections.
 pub async fn proxy_websocket_tunnel(
@@ -511,21 +527,31 @@ pub async fn proxy_websocket_tunnel(
         Err(reject) => return reject.into_response(),
     };
 
-    let ws_key = match headers.get("sec-websocket-key").and_then(|v| v.to_str().ok()) {
-        Some(k) if !k.trim().is_empty() => k.trim().to_string(),
+    let ws_key = match headers
+        .get("sec-websocket-key")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_ws_header_val)
+    {
+        Some(k) if is_valid_ws_key(&k) => k,
         _ => {
-            return (StatusCode::BAD_REQUEST, "Missing Sec-WebSocket-Key header").into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                "Missing or invalid Sec-WebSocket-Key header",
+            )
+                .into_response();
         }
     };
     let ws_ver = headers
         .get("sec-websocket-version")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("13")
-        .to_string();
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "13".to_string());
     let ws_proto = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty());
 
     let Ok(base_url) = Url::parse(&state.config.guacamole_url) else {
         return (StatusCode::BAD_GATEWAY, "Invalid GUACAMOLE_URL configuration").into_response();
@@ -540,11 +566,24 @@ pub async fn proxy_websocket_tunnel(
     };
     let base_path = base_url.path().trim_end_matches('/');
 
-    let mut upstream = match TcpStream::connect((host, port)).await {
-        Ok(s) => s,
-        Err(err) => {
+    let mut upstream = match tokio::time::timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => {
             tracing::error!(error = %err, "Failed to connect to upstream Guacamole WebSocket");
             return (StatusCode::BAD_GATEWAY, "Unable to reach Guacamole tunnel").into_response();
+        }
+        Err(_) => {
+            tracing::error!("Timed out connecting to upstream Guacamole WebSocket");
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                "Timed out reaching Guacamole tunnel",
+            )
+                .into_response();
         }
     };
     let _ = upstream.set_nodelay(true);
@@ -563,51 +602,101 @@ pub async fn proxy_websocket_tunnel(
     if let Some(proto) = &ws_proto {
         handshake.push_str(&format!("Sec-WebSocket-Protocol: {proto}\r\n"));
     }
-    if let Some(cookie) = headers.get("cookie").and_then(|v| v.to_str().ok()) {
+    if let Some(cookie) = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty())
+    {
         handshake.push_str(&format!("Cookie: {cookie}\r\n"));
     }
-    if let Some(ua) = headers.get("user-agent").and_then(|v| v.to_str().ok()) {
+    if let Some(ua) = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty())
+    {
         handshake.push_str(&format!("User-Agent: {ua}\r\n"));
     }
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty())
+    {
         handshake.push_str(&format!("X-Forwarded-For: {xff}\r\n"));
-    } else if !actor_ip.is_empty() {
-        handshake.push_str(&format!("X-Forwarded-For: {actor_ip}\r\n"));
+    } else {
+        let safe_ip = sanitize_ws_header_val(&actor_ip);
+        if !safe_ip.is_empty() {
+            handshake.push_str(&format!("X-Forwarded-For: {safe_ip}\r\n"));
+        }
     }
-    if let Some(xfp) = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) {
+    if let Some(xfp) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_ws_header_val)
+        .filter(|s| !s.is_empty())
+    {
         handshake.push_str(&format!("X-Forwarded-Proto: {xfp}\r\n"));
     }
     handshake.push_str("\r\n");
 
-    if let Err(err) = upstream.write_all(handshake.as_bytes()).await {
-        tracing::error!(error = %err, "Failed to send WebSocket upgrade to Guacamole");
-        return (StatusCode::BAD_GATEWAY, "Failed upstream WebSocket handshake").into_response();
-    }
+    let (header_end, resp_buf) = match tokio::time::timeout(Duration::from_secs(15), async {
+        if let Err(err) = upstream.write_all(handshake.as_bytes()).await {
+            tracing::error!(error = %err, "Failed to send WebSocket upgrade to Guacamole");
+            return Err(
+                (StatusCode::BAD_GATEWAY, "Failed upstream WebSocket handshake").into_response(),
+            );
+        }
 
-    // Read upstream HTTP/1.1 101 response headers (preserving any trailing WebSocket frame bytes).
-    let mut resp_buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
-    let header_end = loop {
-        match upstream.read(&mut tmp).await {
-            Ok(0) => {
-                return (StatusCode::BAD_GATEWAY, "Upstream closed WebSocket handshake")
-                    .into_response();
-            }
-            Ok(n) => {
-                resp_buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break pos + 4;
+        // Read upstream HTTP/1.1 101 response headers (preserving any trailing WebSocket frame bytes).
+        let mut resp_buf = Vec::with_capacity(2048);
+        let mut tmp = [0u8; 2048];
+        let header_end = loop {
+            match upstream.read(&mut tmp).await {
+                Ok(0) => {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream closed WebSocket handshake",
+                    )
+                        .into_response());
                 }
-                if resp_buf.len() > 16384 {
-                    return (StatusCode::BAD_GATEWAY, "Upstream WebSocket headers too large")
-                        .into_response();
+                Ok(n) => {
+                    resp_buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                    if resp_buf.len() > 16384 {
+                        return Err((
+                            StatusCode::BAD_GATEWAY,
+                            "Upstream WebSocket headers too large",
+                        )
+                            .into_response());
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "Error reading upstream WebSocket handshake");
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream WebSocket handshake error",
+                    )
+                        .into_response());
                 }
             }
-            Err(err) => {
-                tracing::error!(error = %err, "Error reading upstream WebSocket handshake");
-                return (StatusCode::BAD_GATEWAY, "Upstream WebSocket handshake error")
-                    .into_response();
-            }
+        };
+        Ok((header_end, resp_buf))
+    })
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(resp)) => return resp,
+        Err(_) => {
+            tracing::error!("Timed out waiting for upstream WebSocket handshake");
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                "Upstream WebSocket handshake timed out",
+            )
+                .into_response();
         }
     };
 
@@ -1772,7 +1861,7 @@ fn take_credential_sentinel(conn_val: &mut Value) -> Option<String> {
     raw.as_str().map(|s| s.trim().to_string())
 }
 
-async fn require_non_anonymous_caller(
+async fn require_credential_manager_caller(
     state: &AppState,
     token: Option<&str>,
 ) -> Result<(), (StatusCode, String)> {
@@ -1794,6 +1883,12 @@ async fn require_non_anonymous_caller(
             "Anonymous shared sessions cannot assign shared accounts.".into(),
         ));
     }
+    if !user.can_manage_templates {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Connection creation or administrator permission is required to assign shared accounts.".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -1809,7 +1904,7 @@ async fn inject_shared_credential_on_connection_json(
         return Ok(None);
     }
 
-    require_non_anonymous_caller(state, token).await?;
+    require_credential_manager_caller(state, token).await?;
     let cred = resolve_shared_credential(state, &cred_id)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1879,7 +1974,7 @@ async fn inject_shared_credentials_on_patch_array(
                 if let Some(cred_id) = take_credential_sentinel(conn_val) {
                     if !cred_id.is_empty() {
                         if !verified_caller {
-                            require_non_anonymous_caller(state, token).await?;
+                            require_credential_manager_caller(state, token).await?;
                             verified_caller = true;
                         }
                         let cred = if let Some(cached) = cred_cache.get(&cred_id) {
@@ -2712,5 +2807,17 @@ mod tests {
         assert!(!obj.contains_key("password"));
         assert!(!obj.contains_key("private-key"));
         assert!(!obj.contains_key("passphrase"));
+    }
+
+    #[test]
+    fn sanitizes_websocket_handshake_headers_and_validates_key() {
+        assert_eq!(
+            sanitize_ws_header_val("  dGhlIHNhbXBsZSBub25jZQ==\r\nX-Injected: evil\r\n "),
+            "dGhlIHNhbXBsZSBub25jZQ==X-Injected: evil"
+        );
+        assert!(is_valid_ws_key("dGhlIHNhbXBsZSBub25jZQ=="));
+        assert!(!is_valid_ws_key(""));
+        assert!(!is_valid_ws_key("bad key with spaces"));
+        assert!(!is_valid_ws_key("abc\r\ndef"));
     }
 }

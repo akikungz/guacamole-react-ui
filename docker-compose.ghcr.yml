@@ -97,8 +97,16 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "3001"
-      DATABASE_URL: postgres://${POSTGRES_USER:-guacamole_user}:${POSTGRES_PASSWORD:-guacamole_pass}@postgres:5432/${POSTGRES_DB:-guacamole_db}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-guacamole_db}
+      POSTGRES_USER: ${POSTGRES_USER:-guacamole_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-guacamole_pass}
       GUACAMOLE_URL: http://guacamole:8080/guacamole
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
+      AUDIT_WEBHOOK_URL: ${AUDIT_WEBHOOK_URL:-}
+      AUDIT_SYSLOG_ADDR: ${AUDIT_SYSLOG_ADDR:-}
       CREDENTIAL_VAULT_KEY: ${CREDENTIAL_VAULT_KEY:-}
       RUST_LOG: guacamole_custom_api=info,tower_http=info
     networks:
@@ -121,7 +129,7 @@ services:
     environment:
       CUSTOM_API_UPSTREAM: http://custom-api:3001
     ports:
-      - "${UI_PORT:-8080}:80"
+      - "${UI_HTTP_PORT:-${UI_PORT:-8080}}:80"
     networks:
       - default
     depends_on:

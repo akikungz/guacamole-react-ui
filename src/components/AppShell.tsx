@@ -187,6 +187,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     sys.has('CREATE_CONNECTION_GROUP') ||
     sys.has('CREATE_SHARING_PROFILE') ||
     isAdmin
+  const canCreateConnections = isSystemAdmin || sys.has('CREATE_CONNECTION')
 
   const activeCount = activeCountQuery.data ?? 0
 
@@ -215,7 +216,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             icon: ServerIcon,
             matchPrefix: `/manage/${encodedDs}/connection`,
           },
-          { to: `/settings/${encodedDs}/credentials`, label: 'Shared Accounts', icon: KeyIcon },
+          ...(canCreateConnections
+            ? [{ to: `/settings/${encodedDs}/credentials`, label: 'Shared Accounts', icon: KeyIcon }]
+            : []),
           { to: `/settings/${encodedDs}/templates`, label: 'Templates', icon: LayersIcon },
         ]
       : []),
@@ -689,6 +692,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         isAdmin={isAdmin}
         isSystemAdmin={isSystemAdmin}
         canManageConnections={canManageConnections}
+        canCreateConnections={canCreateConnections}
         canManageUsers={canManageUsers}
         canManageGroups={canManageGroups}
       />

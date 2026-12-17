@@ -17,7 +17,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthUser, TemplateEditorUser, extract_client_ip},
+    auth::{TemplateEditorUser, extract_client_ip},
     error::{ApiError, ApiResult},
     models::{CredentialBindingsResponse, SharedCredentialDto, UpsertCredentialRequest},
     routes::audit::record_audit_event,
@@ -172,14 +172,8 @@ pub struct BindingsQuery {
 /// Lists shared account metadata (never returns raw passwords, private keys, or passphrases).
 pub async fn list_credentials(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    TemplateEditorUser(_user): TemplateEditorUser,
 ) -> ApiResult<Json<Vec<SharedCredentialDto>>> {
-    if user.is_anonymous {
-        return Err(ApiError::Forbidden(
-            "Anonymous shared sessions cannot view shared accounts.".into(),
-        ));
-    }
-
     let rows: Vec<CredentialSummaryRow> = sqlx::query_as(
         r#"
         SELECT c.id,
@@ -212,15 +206,9 @@ pub async fn list_credentials(
 /// GET /custom-api/credentials/bindings?dataSource=postgresql
 pub async fn list_credential_bindings(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    TemplateEditorUser(user): TemplateEditorUser,
     Query(query): Query<BindingsQuery>,
 ) -> ApiResult<Json<CredentialBindingsResponse>> {
-    if user.is_anonymous {
-        return Err(ApiError::Forbidden(
-            "Anonymous shared sessions cannot view credential bindings.".into(),
-        ));
-    }
-
     let ds = if query.data_source.trim().is_empty() {
         user.data_source.as_str()
     } else {

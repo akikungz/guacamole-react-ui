@@ -145,6 +145,7 @@ export function SettingsPage() {
 
   const section = SECTION_META[activeTab]
   const isSystemAdmin = sys.has('ADMINISTER')
+  const canCreateConnections = isSystemAdmin || sys.has('CREATE_CONNECTION')
 
   const isTabAllowed =
     activeTab === 'preferences' ||
@@ -154,7 +155,7 @@ export function SettingsPage() {
     (activeTab === 'audit' && isSystemAdmin) ||
     (activeTab === 'history' && isAdmin) ||
     (activeTab === 'connections' && canManageConnections) ||
-    (activeTab === 'credentials' && canManageConnections) ||
+    (activeTab === 'credentials' && canCreateConnections) ||
     (activeTab === 'templates' && canManageConnections) ||
     (activeTab === 'users' && canManageUsers) ||
     (activeTab === 'userGroups' && canManageGroups)
@@ -171,7 +172,7 @@ export function SettingsPage() {
     { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
     { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: isSystemAdmin },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
-    { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canManageConnections },
+    { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canCreateConnections },
     { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
     { id: 'users', label: 'Users', icon: UserIcon, visible: canManageUsers },
     { id: 'userGroups', label: 'Groups', icon: UsersIcon, visible: canManageGroups },

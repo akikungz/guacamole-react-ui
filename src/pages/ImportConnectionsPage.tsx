@@ -179,6 +179,7 @@ export function ImportConnectionsPage() {
   const sharedCredsQuery = useQuery({
     queryKey: ['shared-credentials'],
     queryFn: fetchSharedCredentials,
+    retry: false,
   })
   const sharedCredentials = sharedCredsQuery.data ?? []
 

@@ -67,6 +67,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         retention_days = cfg.audit_retention_days,
         "Starting guacamole-custom-api bastion gateway"
     );
+    if !cfg.vault_key_explicit {
+        tracing::warn!(
+            "CREDENTIAL_VAULT_KEY is not set; falling back to a key derived from DATABASE_URL. \
+             Set an explicit CREDENTIAL_VAULT_KEY in production so rotating POSTGRES_PASSWORD does not invalidate stored vault secrets."
+        );
+    }
 
     // Connect to PostgreSQL with retries (handles container startup ordering cleanly).
     let db = loop {

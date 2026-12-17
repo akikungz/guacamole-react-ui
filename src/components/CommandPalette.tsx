@@ -85,6 +85,7 @@ export function CommandPalette({
   isAdmin,
   isSystemAdmin,
   canManageConnections,
+  canCreateConnections,
   canManageUsers,
   canManageGroups,
 }: {
@@ -94,6 +95,7 @@ export function CommandPalette({
   isAdmin: boolean
   isSystemAdmin: boolean
   canManageConnections: boolean
+  canCreateConnections: boolean
   canManageUsers: boolean
   canManageGroups: boolean
 }) {
@@ -126,7 +128,7 @@ export function CommandPalette({
     const nav: PaletteItem[] = [
       { id: 'nav-home', group: 'Navigation', title: 'Connections Directory', subtitle: 'Access', href: '/', icon: MonitorIcon },
       { id: 'nav-sessions', group: 'Navigation', title: 'Active Sessions', subtitle: 'Access', href: '/sessions', icon: ActivityIcon },
-      ...(canManageConnections
+      ...(canCreateConnections
         ? [
             {
               id: 'nav-new-conn',
@@ -137,20 +139,24 @@ export function CommandPalette({
               icon: PlusIcon,
             },
             {
-              id: 'nav-conn-inv',
-              group: 'Navigation' as const,
-              title: 'Connections Inventory',
-              subtitle: 'Administration',
-              href: `/settings/${encodedDs}/connections`,
-              icon: ServerIcon,
-            },
-            {
               id: 'nav-credentials',
               group: 'Navigation' as const,
               title: 'Shared Accounts',
               subtitle: 'Central login vault',
               href: `/settings/${encodedDs}/credentials`,
               icon: KeyIcon,
+            },
+          ]
+        : []),
+      ...(canManageConnections
+        ? [
+            {
+              id: 'nav-conn-inv',
+              group: 'Navigation' as const,
+              title: 'Connections Inventory',
+              subtitle: 'Administration',
+              href: `/settings/${encodedDs}/connections`,
+              icon: ServerIcon,
             },
             {
               id: 'nav-templates',
@@ -230,7 +236,7 @@ export function CommandPalette({
     ]
 
     return [...targets, ...nav]
-  }, [treesQuery.data, encodedDs, isAdmin, isSystemAdmin, canManageConnections, canManageUsers, canManageGroups])
+  }, [treesQuery.data, encodedDs, isAdmin, isSystemAdmin, canManageConnections, canCreateConnections, canManageUsers, canManageGroups])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

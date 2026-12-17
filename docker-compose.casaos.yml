@@ -3,7 +3,7 @@
 # How to deploy on CasaOS:
 #   1. Open CasaOS Dashboard -> App Store -> "Install a customized app" -> "Import"
 #   2. Paste this file (or upload docker-compose.casaos.yml) and click Submit
-#   3. Change POSTGRES_PASSWORD (in postgres, guacamole, and custom-api) before installing
+#   3. Change POSTGRES_PASSWORD (in postgres, guacamole, and custom-api) and CREDENTIAL_VAULT_KEY (in custom-api) before installing
 #   4. Access the UI from the CasaOS tile (default port 8080) and sign in with:
 #        guacadmin / guacadmin  (change password immediately after first login!)
 #
@@ -48,6 +48,11 @@ services:
       POSTGRES_USER: guacamole_user
       POSTGRES_PASSWORD: guacamole_change_me
       GUACAMOLE_URL: http://guacamole:8080/guacamole
+      CORS_ORIGIN: ""
+      AUDIT_RETENTION_DAYS: "365"
+      AUDIT_WEBHOOK_URL: ""
+      AUDIT_SYSLOG_ADDR: ""
+      CREDENTIAL_VAULT_KEY: change_me_to_a_long_random_vault_secret
       RUST_LOG: guacamole_custom_api=info,tower_http=info
     networks:
       - default
@@ -67,6 +72,12 @@ services:
         - container: POSTGRES_PASSWORD
           description:
             en_us: Must match POSTGRES_PASSWORD on postgres and guacamole services
+        - container: CREDENTIAL_VAULT_KEY
+          description:
+            en_us: Master secret for AES-256-GCM Shared Accounts vault encryption at rest (set to a long random hex string and back it up)
+        - container: AUDIT_RETENTION_DAYS
+          description:
+            en_us: Retention window in days for tamper-evident audit logs (minimum 90)
 
   guacamole:
     image: guacamole/guacamole:1.6.0
@@ -203,9 +214,9 @@ x-casaos:
   title:
     en_us: Guacamole Enterprise Bastion
   tagline:
-    en_us: Clientless remote access gateway (SSH, RDP, VNC, K8s) with watermarking & session recording
+    en_us: Enterprise SSH & RDP bastion gateway with watermarking, shared accounts vault & mandatory recording
   description:
-    en_us: Modern React + TypeScript enterprise web interface for Apache Guacamole 1.6.0 with a companion Rust API for organization branding, session watermarks, idle timeout, governance audit logs, connection templates, and mandatory session recording.
+    en_us: Hardened React + TypeScript enterprise bastion for Apache Guacamole 1.6.0 enforced by a Rust security gateway with AES-256-GCM shared accounts vault, session watermarking, server-side idle timeout, access justification gate, SHA-256 tamper-evident audit logs, connection templates, and mandatory session recording.
   icon: https://raw.githubusercontent.com/akikungz/guacamole-react-ui/main/public/favicon.svg
   scheme: http
   index: /
@@ -214,5 +225,5 @@ x-casaos:
     before_install:
       en_us: |
         Default admin credentials: guacadmin / guacadmin (please change immediately after login).
-        Before installing, update POSTGRES_PASSWORD / POSTGRESQL_PASSWORD consistently across postgres, guacamole, and custom-api.
+        Before installing, update POSTGRES_PASSWORD / POSTGRESQL_PASSWORD consistently across postgres, guacamole, and custom-api, and set a unique CREDENTIAL_VAULT_KEY on custom-api (back it up securely).
         Persistent database files and session recordings are stored under /DATA/AppData/guacamole-react-ui/.

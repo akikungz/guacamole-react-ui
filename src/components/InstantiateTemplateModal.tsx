@@ -84,6 +84,7 @@ export function InstantiateTemplateModal({
   const sharedCredsQuery = useQuery({
     queryKey: ['shared-credentials'],
     queryFn: fetchSharedCredentials,
+    retry: false,
   })
 
   const compatibleCredentials = useMemo(
