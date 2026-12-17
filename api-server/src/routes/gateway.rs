@@ -1500,6 +1500,26 @@ async fn handle_connection_mutation(
         }
     };
 
+    if *method == Method::PATCH {
+        if let Err(msg) = validate_allowed_protocols_on_patch_array(&json_val) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
+            )
+                .into_response();
+        }
+        sanitize_rdp_sftp_on_patch_array(&mut json_val);
+    } else {
+        if let Err(msg) = validate_allowed_protocol_on_connection_json(&json_val) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
+            )
+                .into_response();
+        }
+        sanitize_rdp_sftp_on_connection_json(&mut json_val);
+    }
+
     if policy.enforce_recording {
         if *method == Method::PATCH {
             enforce_recording_on_patch_array(&mut json_val);
@@ -1595,6 +1615,99 @@ async fn handle_connection_mutation(
     }
 
     build_buffered_response(status, &resp_headers, resp_bytes)
+}
+
+fn is_allowed_protocol(proto: &str) -> bool {
+    matches!(proto.trim().to_ascii_lowercase().as_str(), "ssh" | "rdp")
+}
+
+pub fn validate_allowed_protocol_on_connection_json(val: &Value) -> Result<(), String> {
+    let Some(obj) = val.as_object() else {
+        return Ok(());
+    };
+    let Some(proto) = obj.get("protocol").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if !is_allowed_protocol(proto) {
+        return Err(format!(
+            "Protocol '{proto}' is disabled by organization policy. Only SSH and RDP are permitted."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_allowed_protocols_on_patch_array(val: &Value) -> Result<(), String> {
+    let Some(arr) = val.as_array() else {
+        return Ok(());
+    };
+    for item in arr {
+        let Some(op_obj) = item.as_object() else {
+            continue;
+        };
+        let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
+        if matches!(op, "add" | "replace") {
+            if let Some(v) = op_obj.get("value") {
+                validate_allowed_protocol_on_connection_json(v)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+const RDP_SFTP_CONFIG_KEYS: &[&str] = &[
+    "sftp-hostname",
+    "sftp-username",
+    "sftp-password",
+    "sftp-private-key",
+    "sftp-directory",
+    "sftp-root-directory",
+];
+
+/// If an RDP connection has no SFTP parameters configured, disable `enable-sftp`
+/// and strip stray `sftp-*` keys so guacd does not attempt an SFTP connection.
+/// Clipboard and drag-and-drop file transfer in RDP work natively via RDPDR/CLIPRDR.
+pub fn sanitize_rdp_sftp_on_connection_json(val: &mut Value) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    let is_rdp = obj
+        .get("protocol")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("rdp"));
+    if !is_rdp {
+        return;
+    }
+    let Some(map) = obj.get_mut("parameters").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let has_sftp_config = RDP_SFTP_CONFIG_KEYS.iter().any(|key| {
+        map.get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty())
+    });
+    if !has_sftp_config {
+        map.remove("enable-sftp");
+        map.retain(|k, _| !k.starts_with("sftp-"));
+    }
+}
+
+fn sanitize_rdp_sftp_on_patch_array(val: &mut Value) {
+    let Some(arr) = val.as_array_mut() else {
+        return;
+    };
+    for item in arr.iter_mut() {
+        let Some(op_obj) = item.as_object_mut() else {
+            continue;
+        };
+        let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
+        if matches!(op, "add" | "replace") {
+            if let Some(v) = op_obj.get_mut("value") {
+                if v.is_object() {
+                    sanitize_rdp_sftp_on_connection_json(v);
+                }
+            }
+        }
+    }
 }
 
 pub fn enforce_recording_on_connection_json(val: &mut Value) {
@@ -2204,5 +2317,48 @@ mod tests {
             extract_audit_reason(&h_empty, "Force-disconnected active session"),
             "Force-disconnected active session"
         );
+    }
+
+    #[test]
+    fn enforces_allowed_protocols_and_rdp_sftp_hygiene() {
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "ssh"})).is_ok());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "rdp"})).is_ok());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "vnc"})).is_err());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "telnet"})).is_err());
+        assert!(
+            validate_allowed_protocol_on_connection_json(&json!({"protocol": "kubernetes"})).is_err()
+        );
+
+        let mut rdp_no_sftp = json!({
+            "protocol": "rdp",
+            "parameters": {
+                "hostname": "10.0.0.50",
+                "enable-sftp": "true",
+                "enable-drive": "true"
+            }
+        });
+        sanitize_rdp_sftp_on_connection_json(&mut rdp_no_sftp);
+        let p = rdp_no_sftp["parameters"].as_object().unwrap();
+        assert!(!p.contains_key("enable-sftp"));
+        assert_eq!(p["enable-drive"], "true");
+
+        let mut rdp_with_sftp = json!({
+            "protocol": "rdp",
+            "parameters": {
+                "hostname": "10.0.0.50",
+                "enable-sftp": "true",
+                "sftp-hostname": "10.0.0.50",
+                "sftp-username": "admin"
+            }
+        });
+        sanitize_rdp_sftp_on_connection_json(&mut rdp_with_sftp);
+        assert_eq!(rdp_with_sftp["parameters"]["enable-sftp"], "true");
+
+        let mut ssh_conn = json!({
+            "protocol": "ssh",
+            "parameters": { "hostname": "10.0.0.10", "enable-sftp": "true" }
+        });
+        sanitize_rdp_sftp_on_connection_json(&mut ssh_conn);
+        assert_eq!(ssh_conn["parameters"]["enable-sftp"], "true");
     }
 }

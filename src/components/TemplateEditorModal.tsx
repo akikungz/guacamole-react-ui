@@ -6,7 +6,13 @@ import {
   updateTemplate,
   type ConnectionTemplate,
 } from '../lib/connectionTemplates'
-import { filterSchemaForms, stripRecordingParams } from '../lib/connectionPolicy'
+import {
+  ALLOWED_PROTOCOLS,
+  filterSchemaForms,
+  isAllowedProtocol,
+  sanitizeProtocolParams,
+  stripRecordingParams,
+} from '../lib/connectionPolicy'
 import { protocolLabel } from '../lib/format'
 import { AlertTriangleIcon, XIcon } from './Icons'
 import { SchemaForm } from './SchemaForm'
@@ -34,13 +40,15 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
   })
 
   const protocols = protocolsQuery.data ?? {}
-  const protocolKeys = Object.keys(protocols).sort()
+  const protocolKeys = Object.keys(protocols)
+    .filter((p) => isAllowedProtocol(p))
+    .sort()
   const activeProto = protocols[protocol]
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
-    const cleanParams = stripRecordingParams(parameters)
+    const cleanParams = sanitizeProtocolParams(protocol, stripRecordingParams(parameters))
     setSaving(true)
     setError(null)
     try {
@@ -122,7 +130,7 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
                 onChange={(e) => setProtocol(e.target.value)}
                 className="field py-2 text-sm"
               >
-                {(protocolKeys.length ? protocolKeys : ['ssh', 'vnc', 'rdp', 'telnet', 'kubernetes']).map((p) => (
+                {(protocolKeys.length ? protocolKeys : [...ALLOWED_PROTOCOLS]).map((p) => (
                   <option key={p} value={p}>
                     {protocolLabel(p)}
                   </option>

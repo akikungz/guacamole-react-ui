@@ -5,7 +5,7 @@ import { getConnectionTree, patchConnections } from '../api/endpoints'
 import { GuacamoleApiError } from '../api/http'
 import type { Connection, ConnectionGroup, PatchOperation } from '../api/types'
 import { AppShell } from '../components/AppShell'
-import { enforceDefaultRecording } from '../lib/connectionPolicy'
+import { enforceDefaultRecording, isAllowedProtocol } from '../lib/connectionPolicy'
 import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, UploadIcon } from '../components/Icons'
 import { ProtocolBadge } from '../components/ProtocolBadge'
 
@@ -76,7 +76,11 @@ function parseImportFile(filename: string, content: string): ImportedConnectionR
           v == null ? null : String(v),
         ]),
       ),
-      error: !item.name || !item.protocol ? 'Missing required name or protocol.' : undefined,
+      error: !item.name || !item.protocol
+        ? 'Missing required name or protocol.'
+        : !isAllowedProtocol(String(item.protocol))
+          ? `Protocol "${String(item.protocol)}" is disabled. Allowed: ssh, rdp.`
+          : undefined,
     }))
   }
 
@@ -114,7 +118,11 @@ function parseImportFile(filename: string, content: string): ImportedConnectionR
       group,
       parameters,
       attributes,
-      error: !name || !protocol ? 'Missing required name or protocol.' : undefined,
+      error: !name || !protocol
+        ? 'Missing required name or protocol.'
+        : !isAllowedProtocol(protocol)
+          ? `Protocol "${protocol}" is disabled. Allowed: ssh, rdp.`
+          : undefined,
     }
   })
 }
@@ -210,7 +218,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: enforceDefaultRecording(row.parameters),
+              parameters: enforceDefaultRecording(row.parameters, row.protocol),
               attributes: row.attributes,
             },
           })
@@ -222,7 +230,7 @@ export function ImportConnectionsPage() {
               name: row.name,
               parentIdentifier: parentId,
               protocol: row.protocol,
-              parameters: enforceDefaultRecording(row.parameters),
+              parameters: enforceDefaultRecording(row.parameters, row.protocol),
               attributes: row.attributes,
             },
           })

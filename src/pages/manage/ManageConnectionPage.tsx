@@ -34,10 +34,13 @@ import { SchemaForm } from '../../components/SchemaForm'
 import { flattenGroupOptions } from '../../lib/adminHelpers'
 import { useBranding } from '../../lib/branding'
 import {
+  ALLOWED_PROTOCOLS,
   enforceDefaultRecording,
   ESSENTIAL_FIELD_KEYS,
   filterSchemaForms,
+  isAllowedProtocol,
   PROTOCOL_DEFAULT_PARAMS,
+  sanitizeProtocolParams,
   stripRecordingParams,
 } from '../../lib/connectionPolicy'
 import { getTemplateById } from '../../lib/connectionTemplates'
@@ -46,9 +49,6 @@ import { formatDateTime, formatDuration, protocolLabel } from '../../lib/format'
 const DEFAULT_PORTS: Record<string, string> = {
   ssh: '22',
   rdp: '3389',
-  vnc: '5900',
-  telnet: '23',
-  kubernetes: '443',
 }
 
 export function ManageConnectionPage() {
@@ -146,12 +146,10 @@ export function ManageConnectionPage() {
   const activeProtocolInfo = protocols[protocol]
   const protocolKeys = useMemo(() => {
     const keys = Object.keys(protocols)
-    const preferred = ['ssh', 'rdp', 'vnc', 'kubernetes', 'telnet']
-    if (keys.length === 0) return preferred
-    return [
-      ...preferred.filter((p) => keys.includes(p)),
-      ...keys.filter((p) => !preferred.includes(p)).sort(),
-    ]
+    const allowed = [...ALLOWED_PROTOCOLS]
+    if (keys.length === 0) return allowed
+    const filtered = allowed.filter((p) => keys.includes(p))
+    return filtered.length > 0 ? filtered : allowed
   }, [protocols])
 
   // Optional advanced schema forms (strictly excluding recording, typescript, WoL, and already-shown basic fields).
@@ -186,6 +184,7 @@ export function ManageConnectionPage() {
   }
 
   const handleProtocolChange = (nextProto: string) => {
+    if (!isAllowedProtocol(nextProto)) return
     const prevDefaultPort = DEFAULT_PORTS[protocol]
     setProtocol(nextProto)
     setParameters((prev) => {
@@ -199,7 +198,7 @@ export function ManageConnectionPage() {
           if (k !== 'port' && next[k] === undefined) next[k] = v
         }
       }
-      return next
+      return sanitizeProtocolParams(nextProto, next)
     })
   }
 
@@ -223,8 +222,8 @@ export function ManageConnectionPage() {
       if (!mergedParams.port && DEFAULT_PORTS[protocol]) {
         mergedParams.port = DEFAULT_PORTS[protocol]
       }
-      // Enforce mandatory session recording automatically (never exposed in UI).
-      const finalParams = enforceDefaultRecording(mergedParams)
+      // Enforce mandatory session recording and RDP SFTP hygiene automatically.
+      const finalParams = enforceDefaultRecording(mergedParams, protocol)
 
       if (isNew) {
         await createConnection(dataSource, {
@@ -630,6 +629,35 @@ export function ManageConnectionPage() {
                     <span>Ignore self-signed server certificate</span>
                   </label>
                 </div>
+
+                <label className="flex items-center gap-2.5 rounded-lg bg-ink-950/60 px-3 py-2 border hairline text-xs text-ink-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={parameters['enable-drive'] === 'true'}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setParameters((prev) => ({
+                          ...prev,
+                          'enable-drive': 'true',
+                          'create-drive-path': 'true',
+                          'drive-name': prev['drive-name'] || 'Guacamole Drive',
+                          'drive-path': prev['drive-path'] || '/tmp/guac-drive/${GUAC_USERNAME}',
+                        }))
+                      } else {
+                        setParameters((prev) => {
+                          const next = { ...prev }
+                          delete next['enable-drive']
+                          delete next['create-drive-path']
+                          delete next['drive-name']
+                          delete next['drive-path']
+                          return next
+                        })
+                      }
+                    }}
+                    className="h-4 w-4 rounded accent-avocado-500"
+                  />
+                  <span>Enable RDP shared drive (drag-and-drop file transfer without SFTP)</span>
+                </label>
               </div>
             )}
 

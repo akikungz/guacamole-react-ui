@@ -152,11 +152,10 @@ impl UpsertTemplateRequest {
             ));
         }
         let proto = self.protocol.trim().to_lowercase();
-        if proto.is_empty()
-            || proto.len() > 32
-            || !proto.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(ApiError::BadRequest("Invalid protocol identifier.".into()));
+        if !matches!(proto.as_str(), "ssh" | "rdp") {
+            return Err(ApiError::BadRequest(format!(
+                "Protocol '{proto}' is disabled by organization policy. Only 'ssh' and 'rdp' are permitted."
+            )));
         }
         Ok(())
     }

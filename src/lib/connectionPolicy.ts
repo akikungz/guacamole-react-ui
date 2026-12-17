@@ -41,6 +41,13 @@ export const HIDDEN_SCHEMA_SECTIONS = new Set([
   'behavior',
 ])
 
+/** Protocols permitted by organization Bastion policy (Telnet, VNC, and Kubernetes disabled). */
+export const ALLOWED_PROTOCOLS = ['ssh', 'rdp'] as const
+
+export function isAllowedProtocol(protocol: string): boolean {
+  return (ALLOWED_PROTOCOLS as readonly string[]).includes(protocol.trim().toLowerCase())
+}
+
 /** Smart enterprise defaults applied when initializing a new connection per protocol. */
 export const PROTOCOL_DEFAULT_PARAMS: Record<string, Record<string, string>> = {
   ssh: {
@@ -51,17 +58,10 @@ export const PROTOCOL_DEFAULT_PARAMS: Record<string, Record<string, string>> = {
     port: '3389',
     'ignore-cert': 'true',
     'resize-method': 'display-update',
-  },
-  vnc: {
-    port: '5900',
-  },
-  telnet: {
-    port: '23',
-  },
-  kubernetes: {
-    port: '443',
-    'use-ssl': 'true',
-    'ignore-cert': 'true',
+    'enable-drive': 'true',
+    'create-drive-path': 'true',
+    'drive-name': 'Guacamole Drive',
+    'drive-path': '/tmp/guac-drive/${GUAC_USERNAME}',
   },
 }
 
@@ -88,50 +88,63 @@ export const ESSENTIAL_FIELD_KEYS: Record<string, Set<string>> = {
     'security',
     'ignore-cert',
     'resize-method',
-    'read-only',
-    'disable-copy',
-    'disable-paste',
-  ]),
-  vnc: new Set([
-    'hostname',
-    'port',
-    'username',
-    'password',
-    'read-only',
-    'disable-copy',
-    'disable-paste',
-  ]),
-  kubernetes: new Set([
-    'hostname',
-    'port',
-    'namespace',
-    'pod',
-    'container',
-    'use-ssl',
-    'ignore-cert',
-    'read-only',
-  ]),
-  telnet: new Set([
-    'hostname',
-    'port',
-    'username',
-    'password',
+    'enable-drive',
+    'create-drive-path',
+    'drive-name',
+    'drive-path',
     'read-only',
     'disable-copy',
     'disable-paste',
   ]),
 }
 
+const RDP_SFTP_CONFIG_KEYS = [
+  'sftp-hostname',
+  'sftp-username',
+  'sftp-password',
+  'sftp-private-key',
+  'sftp-directory',
+  'sftp-root-directory',
+] as const
+
 /**
- * Automatically enforces mandatory session recording parameters on every
- * created, updated, cloned, or imported connection.
+ * In RDP, Clipboard and Drag & Drop file transfer work natively via RDP Clipboard
+ * and RDP Drive Redirection (`enable-drive`) without SFTP. If no SFTP settings are
+ * configured on an RDP connection, explicitly disable SFTP so guacd does not attempt
+ * an unnecessary SFTP handshake.
  */
-export function enforceDefaultRecording(
+export function sanitizeProtocolParams(
+  protocol: string | undefined,
   params: Record<string, string | null | undefined>,
 ): Record<string, string> {
   const clean: Record<string, string> = {}
   for (const [k, v] of Object.entries(params)) {
     if (v === '' || v == null) continue
+    clean[k] = v
+  }
+  if (protocol?.trim().toLowerCase() === 'rdp') {
+    const hasSftpConfig = RDP_SFTP_CONFIG_KEYS.some((k) => Boolean(clean[k]?.trim()))
+    if (!hasSftpConfig) {
+      delete clean['enable-sftp']
+      for (const k of Object.keys(clean)) {
+        if (k.startsWith('sftp-')) delete clean[k]
+      }
+    }
+  }
+  return clean
+}
+
+/**
+ * Automatically enforces mandatory session recording parameters (and RDP SFTP hygiene)
+ * on every created, updated, cloned, or imported connection.
+ */
+export function enforceDefaultRecording(
+  params: Record<string, string | null | undefined>,
+  protocol?: string,
+): Record<string, string> {
+  const base = sanitizeProtocolParams(protocol, params)
+  const clean: Record<string, string> = {}
+  for (const [k, v] of Object.entries(base)) {
     // Prevent disabling video/mouse capture via imported or stale configs.
     if (k === 'recording-exclude-output' || k === 'recording-exclude-mouse') continue
     clean[k] = v

@@ -186,9 +186,6 @@ export function LoginPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <ProtocolBadge protocol="ssh" />
             <ProtocolBadge protocol="rdp" />
-            <ProtocolBadge protocol="vnc" />
-            <ProtocolBadge protocol="kubernetes" />
-            <ProtocolBadge protocol="telnet" />
           </div>
         </div>
       </aside>

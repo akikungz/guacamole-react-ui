@@ -145,7 +145,7 @@ export function InstantiateTemplateModal({
             name: item.name,
             parentIdentifier: parentId,
             protocol: template.protocol,
-            parameters: enforceDefaultRecording(params),
+            parameters: enforceDefaultRecording(params, template.protocol),
             attributes: template.attributes,
           },
         }
