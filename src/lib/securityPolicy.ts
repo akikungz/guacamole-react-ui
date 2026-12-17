@@ -8,6 +8,7 @@ import {
 export type WatermarkDensity = 'sparse' | 'medium' | 'dense'
 export type WatermarkFontSize = 'sm' | 'md' | 'lg'
 export type PolicySource = 'api' | 'local'
+export type PolicySyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface SecurityPolicy {
   watermarkEnabled: boolean
@@ -31,10 +32,13 @@ export interface SecurityPolicy {
 
 export interface SecurityPolicyMeta {
   source: PolicySource
+  status: PolicySyncStatus
   updatedBy: string | null
   updatedAt: string | null
+  errorMessage?: string | null
 }
 
+/** Fail-safe defaults used before server policy loads; never persisted in localStorage. */
 export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   watermarkEnabled: true,
   watermarkText: '{username} · {connection} · {timestamp}',
@@ -46,7 +50,7 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   showRecordingIndicator: true,
   enforceRecording: true,
   idleTimeoutMinutes: 30,
-  requireAccessReason: false,
+  requireAccessReason: true,
 }
 
 export const WATERMARK_TOKENS = [
@@ -58,33 +62,25 @@ export const WATERMARK_TOKENS = [
   { token: '{appName}', label: 'Org / App', sample: 'Guacamole' },
 ] as const
 
-const STORAGE_KEY = 'GUAC_REACT_SECURITY_POLICY'
+// Purge any legacy client-stored security policy so local browser overrides cannot linger.
+try {
+  localStorage.removeItem('GUAC_REACT_SECURITY_POLICY')
+} catch {
+  /* ignore */
+}
 
-let cached: SecurityPolicy | null = null
-let meta: SecurityPolicyMeta = { source: 'local', updatedBy: null, updatedAt: null }
+let cached: SecurityPolicy = { ...DEFAULT_SECURITY_POLICY }
+let meta: SecurityPolicyMeta = {
+  source: 'api',
+  status: 'idle',
+  updatedBy: null,
+  updatedAt: null,
+  errorMessage: null,
+}
 const listeners = new Set<() => void>()
 
 function emit() {
   listeners.forEach((l) => l())
-}
-
-function readLocal(): Partial<SecurityPolicy> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === 'object' ? (parsed as Partial<SecurityPolicy>) : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeLocal(policy: SecurityPolicy) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(policy))
-  } catch {
-    /* ignore */
-  }
 }
 
 function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
@@ -125,8 +121,6 @@ function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
 }
 
 export function getSecurityPolicy(): SecurityPolicy {
-  if (cached) return cached
-  cached = normalize({ ...DEFAULT_SECURITY_POLICY, ...readLocal() })
   return cached
 }
 
@@ -135,77 +129,69 @@ export function getSecurityPolicyMeta(): SecurityPolicyMeta {
 }
 
 export function updateSecurityPolicyDraft(patch: Partial<SecurityPolicy>) {
-  const next = normalize({ ...getSecurityPolicy(), ...patch })
-  cached = next
-  writeLocal(next)
+  cached = normalize({ ...cached, ...patch })
   emit()
 }
 
 export async function syncSecurityPolicyFromServer(): Promise<SecurityPolicy> {
+  meta = { ...meta, status: 'loading', errorMessage: null }
+  emit()
   try {
     const server = await fetchServerSecurityPolicy()
     const normalized = normalize(server)
     cached = normalized
     meta = {
       source: 'api',
+      status: 'ready',
       updatedBy: server.updatedBy ?? null,
       updatedAt: server.updatedAt ?? null,
+      errorMessage: null,
     }
-    writeLocal(normalized)
     emit()
     return normalized
-  } catch {
-    return getSecurityPolicy()
+  } catch (err) {
+    meta = {
+      ...meta,
+      source: 'api',
+      status: 'error',
+      errorMessage: err instanceof Error ? err.message : 'Unable to fetch organization security policy.',
+    }
+    emit()
+    return cached
   }
 }
 
 export async function saveSecurityPolicyToServer(
   policy?: SecurityPolicy,
 ): Promise<SecurityPolicy> {
-  const payload = normalize(policy ?? getSecurityPolicy())
-  try {
-    const saved = await putServerSecurityPolicy(payload)
-    const normalized = normalize(saved)
-    cached = normalized
-    meta = {
-      source: 'api',
-      updatedBy: saved.updatedBy ?? null,
-      updatedAt: saved.updatedAt ?? null,
-    }
-    writeLocal(normalized)
-    emit()
-    return normalized
-  } catch (err) {
-    if (meta.source === 'local') {
-      updateSecurityPolicyDraft(payload)
-      return payload
-    }
-    throw err
+  const payload = normalize(policy ?? cached)
+  const saved = await putServerSecurityPolicy(payload)
+  const normalized = normalize(saved)
+  cached = normalized
+  meta = {
+    source: 'api',
+    status: 'ready',
+    updatedBy: saved.updatedBy ?? null,
+    updatedAt: saved.updatedAt ?? null,
+    errorMessage: null,
   }
+  emit()
+  return normalized
 }
 
 export async function resetSecurityPolicy(): Promise<SecurityPolicy> {
-  if (meta.source === 'api') {
-    const reset = await deleteServerSecurityPolicy()
-    const normalized = normalize(reset)
-    cached = normalized
-    meta = {
-      source: 'api',
-      updatedBy: reset.updatedBy ?? null,
-      updatedAt: reset.updatedAt ?? null,
-    }
-    writeLocal(normalized)
-    emit()
-    return normalized
+  const reset = await deleteServerSecurityPolicy()
+  const normalized = normalize(reset)
+  cached = normalized
+  meta = {
+    source: 'api',
+    status: 'ready',
+    updatedBy: reset.updatedBy ?? null,
+    updatedAt: reset.updatedAt ?? null,
+    errorMessage: null,
   }
-  try {
-    localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    /* ignore */
-  }
-  cached = { ...DEFAULT_SECURITY_POLICY }
   emit()
-  return cached
+  return normalized
 }
 
 export function formatWatermarkTemplate(
@@ -225,7 +211,7 @@ export function formatWatermarkTemplate(
   const timestampStr = `${dateStr} ${timeStr}`
 
   return template
-    .replaceAll('{username}', ctx.username || 'unknown')
+    .replaceAll('{username}', ctx.username || 'Shared Guest')
     .replaceAll('{connection}', ctx.connection || 'session')
     .replaceAll('{protocol}', (ctx.protocol || 'REMOTE').toUpperCase())
     .replaceAll('{appName}', ctx.appName || 'Guacamole')
@@ -235,16 +221,8 @@ export function formatWatermarkTemplate(
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) {
-      cached = null
-      listener()
-    }
-  }
-  window.addEventListener('storage', onStorage)
   return () => {
     listeners.delete(listener)
-    window.removeEventListener('storage', onStorage)
   }
 }
 

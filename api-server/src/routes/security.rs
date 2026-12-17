@@ -1,10 +1,10 @@
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::HeaderMap};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::FromRow;
 
 use crate::{
-    auth::{AdminUser, AuthUser},
+    auth::{AdminUser, AuthUser, extract_client_ip},
     error::ApiResult,
     models::{SecurityPolicyResponse, UpdateSecurityPolicyRequest},
     routes::audit::record_audit_event,
@@ -90,6 +90,7 @@ pub async fn get_security_policy(
 /// PUT /custom-api/security-policy (admin only)
 pub async fn update_security_policy(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AdminUser(user): AdminUser,
     Json(payload): Json<UpdateSecurityPolicyRequest>,
 ) -> ApiResult<Json<SecurityPolicyResponse>> {
@@ -138,10 +139,14 @@ pub async fn update_security_policy(
     .fetch_one(&state.db)
     .await?;
 
+    state.invalidate_policy_cache().await;
+
+    let actor_ip = extract_client_ip(&headers);
     record_audit_event(
-        &state.db,
+        &state,
         "POLICY_UPDATED",
         &user.username,
+        &actor_ip,
         "security_policy",
         "Organization Security Policy",
         "Updated watermark, idle timeout, and session compliance settings",
@@ -165,6 +170,7 @@ pub async fn update_security_policy(
 /// DELETE /custom-api/security-policy (admin only — reset to defaults)
 pub async fn reset_security_policy(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AdminUser(user): AdminUser,
 ) -> ApiResult<Json<SecurityPolicyResponse>> {
     let row: SecurityPolicyRow = sqlx::query_as(
@@ -195,10 +201,14 @@ pub async fn reset_security_policy(
     .fetch_one(&state.db)
     .await?;
 
+    state.invalidate_policy_cache().await;
+
+    let actor_ip = extract_client_ip(&headers);
     record_audit_event(
-        &state.db,
+        &state,
         "POLICY_RESET",
         &user.username,
+        &actor_ip,
         "security_policy",
         "Organization Security Policy",
         "Reset security & watermark policy to defaults",

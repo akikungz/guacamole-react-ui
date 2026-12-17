@@ -5,12 +5,19 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub database_url: String,
-    /// Internal URL of the Apache Guacamole webapp used to validate Guacamole-Token headers.
+    /// Internal URL of the Apache Guacamole webapp used to validate Guacamole-Token headers
+    /// and upstream proxied API / tunnel traffic.
     pub guacamole_url: String,
     /// How long verified Guacamole tokens stay cached in memory.
     pub auth_cache_ttl_secs: u64,
-    /// Optional CORS allowed origin (empty = same-origin / permissive dev).
+    /// Optional comma-separated CORS allowed origins (empty = same-origin / no permissive CORS).
     pub cors_origin: Option<String>,
+    /// Optional SIEM HTTP webhook endpoint receiving signed audit event JSON payloads.
+    pub audit_webhook_url: Option<String>,
+    /// Optional SIEM UDP syslog destination (host:port) receiving RFC 5424 audit messages.
+    pub audit_syslog_addr: Option<String>,
+    /// Retention window in days for audit event pruning (minimum enforced: 90 days).
+    pub audit_retention_days: u32,
 }
 
 impl Config {
@@ -36,7 +43,23 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(30);
-        let cors_origin = env::var("CORS_ORIGIN").ok().filter(|s| !s.trim().is_empty());
+        let cors_origin = env::var("CORS_ORIGIN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let audit_webhook_url = env::var("AUDIT_WEBHOOK_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let audit_syslog_addr = env::var("AUDIT_SYSLOG_ADDR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let audit_retention_days = env::var("AUDIT_RETENTION_DAYS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(365)
+            .max(90);
 
         Self {
             host,
@@ -45,6 +68,9 @@ impl Config {
             guacamole_url,
             auth_cache_ttl_secs,
             cors_origin,
+            audit_webhook_url,
+            audit_syslog_addr,
+            audit_retention_days,
         }
     }
 }

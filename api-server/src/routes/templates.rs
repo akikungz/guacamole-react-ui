@@ -1,19 +1,20 @@
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthUser, TemplateEditorUser},
+    auth::{AuthUser, TemplateEditorUser, extract_client_ip},
     error::{ApiError, ApiResult},
     models::{
         TemplateResponse, UpsertTemplateRequest, json_to_opt_string_map, json_to_string_map,
     },
+    routes::audit::record_audit_event,
     state::AppState,
 };
 
@@ -92,6 +93,7 @@ pub async fn get_template(
 /// POST /custom-api/templates
 pub async fn create_template(
     State(state): State<AppState>,
+    headers: HeaderMap,
     TemplateEditorUser(user): TemplateEditorUser,
     Json(payload): Json<UpsertTemplateRequest>,
 ) -> ApiResult<(StatusCode, Json<TemplateResponse>)> {
@@ -121,6 +123,19 @@ pub async fn create_template(
     .fetch_one(&state.db)
     .await?;
 
+    let actor_ip = extract_client_ip(&headers);
+    record_audit_event(
+        &state,
+        "TEMPLATE_CREATED",
+        &user.username,
+        &actor_ip,
+        "template",
+        &row.name,
+        "Created connection template",
+        json!({ "templateId": row.id, "protocol": row.protocol }),
+    )
+    .await;
+
     tracing::info!(user = %user.username, template_id = %row.id, name = %row.name, "Created connection template");
     Ok((StatusCode::CREATED, Json(row.into())))
 }
@@ -128,6 +143,7 @@ pub async fn create_template(
 /// PUT /custom-api/templates/{id}
 pub async fn update_template(
     State(state): State<AppState>,
+    headers: HeaderMap,
     TemplateEditorUser(user): TemplateEditorUser,
     Path(id): Path<String>,
     Json(payload): Json<UpsertTemplateRequest>,
@@ -163,12 +179,26 @@ pub async fn update_template(
     .await?;
 
     let row = row.ok_or_else(|| ApiError::NotFound(format!("Template '{id}' not found.")))?;
+    let actor_ip = extract_client_ip(&headers);
+    record_audit_event(
+        &state,
+        "TEMPLATE_UPDATED",
+        &user.username,
+        &actor_ip,
+        "template",
+        &row.name,
+        "Updated connection template",
+        json!({ "templateId": row.id, "protocol": row.protocol }),
+    )
+    .await;
+
     Ok(Json(row.into()))
 }
 
 /// DELETE /custom-api/templates/{id}
 pub async fn delete_template(
     State(state): State<AppState>,
+    headers: HeaderMap,
     TemplateEditorUser(user): TemplateEditorUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
@@ -181,6 +211,19 @@ pub async fn delete_template(
         return Err(ApiError::NotFound(format!("Template '{id}' not found.")));
     }
 
+    let actor_ip = extract_client_ip(&headers);
+    record_audit_event(
+        &state,
+        "TEMPLATE_DELETED",
+        &user.username,
+        &actor_ip,
+        "template",
+        &id,
+        "Deleted connection template",
+        json!({ "templateId": id }),
+    )
+    .await;
+
     tracing::info!(user = %user.username, template_id = %id, "Deleted connection template");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -188,6 +231,7 @@ pub async fn delete_template(
 /// POST /custom-api/templates/import (bulk create templates inside a single transaction)
 pub async fn import_templates(
     State(state): State<AppState>,
+    headers: HeaderMap,
     TemplateEditorUser(user): TemplateEditorUser,
     Json(items): Json<Vec<UpsertTemplateRequest>>,
 ) -> ApiResult<(StatusCode, Json<Vec<TemplateResponse>>)> {
@@ -237,6 +281,19 @@ pub async fn import_templates(
     }
 
     tx.commit().await?;
+    let actor_ip = extract_client_ip(&headers);
+    record_audit_event(
+        &state,
+        "TEMPLATE_IMPORTED",
+        &user.username,
+        &actor_ip,
+        "template",
+        &format!("{} template(s)", created.len()),
+        "Bulk imported connection templates",
+        json!({ "count": created.len() }),
+    )
+    .await;
+
     tracing::info!(user = %user.username, count = created.len(), "Imported connection templates");
     Ok((StatusCode::CREATED, Json(created)))
 }

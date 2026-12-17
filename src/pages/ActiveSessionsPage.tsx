@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { postAdminAuditEvent } from '../api/customApi'
 import {
   getActiveConnections,
   getAllConnectionTrees,
@@ -114,23 +113,7 @@ export function ActiveSessionsPage() {
         byDs.set(item.dataSource, arr)
       }
       await Promise.all(
-        Array.from(byDs.entries()).map(([ds, ids]) => killActiveConnections(ds, ids)),
-      )
-      // Record forced session termination in the governance audit log (best-effort).
-      await Promise.allSettled(
-        items.map((item) =>
-          postAdminAuditEvent({
-            eventType: 'SESSION_TERMINATED',
-            targetType: 'session',
-            targetName: `${item.connection?.name ?? item.session.connectionIdentifier ?? 'Session'} (${item.session.username ?? 'unknown'})`,
-            reason: reason?.trim() || 'Force-disconnected from Active Sessions console',
-            detail: {
-              sessionId: item.session.identifier,
-              remoteHost: item.session.remoteHost,
-              sessionUser: item.session.username,
-            },
-          }),
-        ),
+        Array.from(byDs.entries()).map(([ds, ids]) => killActiveConnections(ds, ids, reason)),
       )
     },
     onSuccess: () => {

@@ -113,13 +113,17 @@ CREATE INDEX IF NOT EXISTS idx_guac_ui_favorites_user
     ON guac_ui_favorites (username, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS guac_ui_audit_events (
+    seq         BIGINT,
     id          TEXT        PRIMARY KEY,
     event_type  VARCHAR(64) NOT NULL,
     actor       TEXT        NOT NULL,
+    actor_ip    TEXT        NOT NULL DEFAULT '',
     target_type VARCHAR(32) NOT NULL DEFAULT '',
     target_name TEXT        NOT NULL DEFAULT '',
     reason      TEXT        NOT NULL DEFAULT '',
     detail      JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    prev_hash   VARCHAR(64) NOT NULL DEFAULT 'GENESIS',
+    event_hash  VARCHAR(64) NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -131,3 +135,20 @@ CREATE INDEX IF NOT EXISTS idx_guac_ui_audit_actor
 
 CREATE INDEX IF NOT EXISTS idx_guac_ui_audit_type
     ON guac_ui_audit_events (event_type);
+
+CREATE TABLE IF NOT EXISTS guac_ui_access_grants (
+    grant_id       TEXT        PRIMARY KEY,
+    username       TEXT        NOT NULL,
+    token_hash     VARCHAR(64) NOT NULL,
+    data_source    TEXT        NOT NULL,
+    target_type    VARCHAR(4)  NOT NULL CHECK (target_type IN ('c', 'g', 'a')),
+    target_id      TEXT        NOT NULL,
+    audit_event_id TEXT        NOT NULL,
+    use_count      SMALLINT    NOT NULL DEFAULT 0,
+    max_uses       SMALLINT    NOT NULL DEFAULT 3,
+    expires_at     TIMESTAMPTZ NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_guac_ui_access_grants_lookup
+    ON guac_ui_access_grants (token_hash, data_source, target_type, target_id, expires_at DESC);

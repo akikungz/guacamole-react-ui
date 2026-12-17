@@ -23,3 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 api-server/target
+
+# Local secrets & TLS certificates
+.env
+.env.*
+!.env.example
+docker/certs/

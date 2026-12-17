@@ -14,6 +14,7 @@ import {
   ShieldIcon,
 } from '../components/Icons'
 import { SessionWatermark } from '../components/SessionWatermark'
+import { installGuacamoleCanvasPatch } from '../guacamole/canvasPatch'
 import { formatDuration } from '../lib/format'
 
 export function RecordingPlayerPage() {
@@ -22,6 +23,8 @@ export function RecordingPlayerPage() {
   const viewportRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const recordingRef = useRef<Guacamole.SessionRecording | null>(null)
+  const seekingRef = useRef(false)
+  const queuedSeekRef = useRef<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -47,11 +50,14 @@ export function RecordingPlayerPage() {
   }, [])
 
   useEffect(() => {
+    installGuacamoleCanvasPatch()
     const host = hostRef.current
     const viewport = viewportRef.current
     if (!host || !viewport) return
 
     let disposed = false
+    seekingRef.current = false
+    queuedSeekRef.current = null
     const url = recordingLogUrl(dataSource, identifier, name)
     const token = currentToken() ?? ''
     const tunnel = new Guacamole.StaticHTTPTunnel(url, false, { 'Guacamole-Token': token })
@@ -101,6 +107,8 @@ export function RecordingPlayerPage() {
         /* ignore */
       }
       recordingRef.current = null
+      seekingRef.current = false
+      queuedSeekRef.current = null
       host.innerHTML = ''
     }
   }, [dataSource, identifier, name, fitDisplay])
@@ -118,11 +126,35 @@ export function RecordingPlayerPage() {
     else rec.play()
   }
 
+  const runSeek = useCallback((targetMs: number) => {
+    const rec = recordingRef.current
+    if (!rec) return
+    seekingRef.current = true
+    rec.seek(targetMs, () => {
+      if (recordingRef.current !== rec) {
+        seekingRef.current = false
+        queuedSeekRef.current = null
+        return
+      }
+      const next = queuedSeekRef.current
+      if (next !== null) {
+        queuedSeekRef.current = null
+        runSeek(next)
+      } else {
+        seekingRef.current = false
+      }
+    })
+  }, [])
+
   const handleSeek = (millis: number) => {
     const rec = recordingRef.current
     if (!rec) return
     setPosition(millis)
-    rec.seek(millis)
+    if (seekingRef.current) {
+      queuedSeekRef.current = millis
+      return
+    }
+    runSeek(millis)
   }
 
   const toggleFullscreen = () => {

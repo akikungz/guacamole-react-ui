@@ -230,83 +230,85 @@ export function PreferencesTab() {
       </section>
 
       {/* Change Password */}
-      <section className="surface p-5 ring-1 ring-white/7 space-y-4">
-        <div>
-          <h2 className="text-sm font-semibold text-ink-50">Change Password</h2>
-          <p className="mt-0.5 text-xs text-ink-400">
-            Update the password for <span className="font-mono text-ink-200">{session.username}</span>.
-          </p>
-        </div>
-
-        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {Boolean(session.username) && (
+        <section className="surface p-5 ring-1 ring-white/7 space-y-4">
           <div>
-            <label htmlFor="pref-old-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
-              Current password
-            </label>
-            <input
-              id="pref-old-pw"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={oldPassword}
-              onChange={(e) => setOldPassword(e.target.value)}
-              className="field py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label htmlFor="pref-new-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
-              New password
-            </label>
-            <input
-              id="pref-new-pw"
-              type="password"
-              required
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="field py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label htmlFor="pref-confirm-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
-              Confirm new password
-            </label>
-            <input
-              id="pref-confirm-pw"
-              type="password"
-              required
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className="field py-2 text-sm"
-            />
+            <h2 className="text-sm font-semibold text-ink-50">Change Password</h2>
+            <p className="mt-0.5 text-xs text-ink-400">
+              Update the password for <span className="font-mono text-ink-200">{session.username}</span>.
+            </p>
           </div>
 
-          <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-3">
+          <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              {pwError && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-danger-400">
-                  <AlertTriangleIcon className="w-4 h-4" />
-                  {pwError}
-                </span>
-              )}
-              {pwSuccess && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-avocado-300">
-                  <CheckIcon className="w-4 h-4" />
-                  Password updated successfully.
-                </span>
-              )}
+              <label htmlFor="pref-old-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
+                Current password
+              </label>
+              <input
+                id="pref-old-pw"
+                type="password"
+                required
+                autoComplete="current-password"
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+                className="field py-2 text-sm"
+              />
             </div>
-            <button
-              type="submit"
-              disabled={pwSaving}
-              className="rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
-            >
-              {pwSaving ? 'Updating…' : 'Update password'}
-            </button>
-          </div>
-        </form>
-      </section>
+            <div>
+              <label htmlFor="pref-new-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
+                New password
+              </label>
+              <input
+                id="pref-new-pw"
+                type="password"
+                required
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="field py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="pref-confirm-pw" className="block text-xs font-medium text-ink-300 mb-1.5">
+                Confirm new password
+              </label>
+              <input
+                id="pref-confirm-pw"
+                type="password"
+                required
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="field py-2 text-sm"
+              />
+            </div>
+
+            <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                {pwError && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-danger-400">
+                    <AlertTriangleIcon className="w-4 h-4" />
+                    {pwError}
+                  </span>
+                )}
+                {pwSuccess && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-avocado-300">
+                    <CheckIcon className="w-4 h-4" />
+                    Password updated successfully.
+                  </span>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 disabled:opacity-50"
+              >
+                {pwSaving ? 'Updating…' : 'Update password'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
     </div>
   )
 }

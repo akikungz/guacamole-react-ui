@@ -7,26 +7,21 @@ import type { ConnectionHistoryEntry } from '../../api/types'
 import { currentToken } from '../../api/http'
 import { DownloadIcon, FilmIcon, HistoryIcon, RefreshIcon, SearchIcon } from '../../components/Icons'
 import { formatDateTime, formatDuration } from '../../lib/format'
+import { escapeCsvCell } from '../../lib/csv'
 
 type SortField = 'startDate' | 'username' | 'connectionName' | 'remoteHost'
-
-function escapeCsv(value: string | number | null | undefined): string {
-  const s = value == null ? '' : String(value)
-  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`
-  return s
-}
 
 function downloadHistoryCsv(entries: ConnectionHistoryEntry[], dataSource: string) {
   const headers = ['Username', 'Start Time', 'End Time', 'Duration (s)', 'Connection Name', 'Remote Host']
   const rows = entries.map((e) => {
     const durationSec = e.endDate ? Math.max(0, Math.round((e.endDate - e.startDate) / 1000)) : ''
     return [
-      escapeCsv(e.username),
-      escapeCsv(new Date(e.startDate).toISOString()),
-      escapeCsv(e.endDate ? new Date(e.endDate).toISOString() : ''),
-      escapeCsv(durationSec),
-      escapeCsv(e.connectionName),
-      escapeCsv(e.remoteHost ?? ''),
+      escapeCsvCell(e.username),
+      escapeCsvCell(new Date(e.startDate).toISOString()),
+      escapeCsvCell(e.endDate ? new Date(e.endDate).toISOString() : ''),
+      escapeCsvCell(durationSec),
+      escapeCsvCell(e.connectionName),
+      escapeCsvCell(e.remoteHost ?? ''),
     ].join(',')
   })
   const csv = [headers.join(','), ...rows].join('\n')

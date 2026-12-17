@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { getAllConnectionTrees } from '../api/endpoints'
 import type { Connection, ConnectionGroup, DataSourceTree } from '../api/types'
-import { useSession } from '../auth/useAuth'
+import { useAuth, useSession } from '../auth/useAuth'
 import { AppShell } from '../components/AppShell'
 import {
   ActivityIcon,
@@ -100,10 +100,29 @@ function countEntries(node: FilteredGroup): number {
   return n
 }
 
+function collectConnectables(
+  dataSource: string,
+  group: ConnectionGroup,
+  out: Array<{ id: string; type: 'c' | 'g'; dataSource: string }>,
+) {
+  for (const c of group.childConnections ?? []) {
+    out.push({ id: c.identifier, type: ClientTypes.CONNECTION, dataSource })
+  }
+  for (const g of group.childConnectionGroups ?? []) {
+    if (g.type === 'BALANCING') {
+      out.push({ id: g.identifier, type: ClientTypes.CONNECTION_GROUP, dataSource })
+    }
+    collectConnectables(dataSource, g, out)
+  }
+}
+
 export function HomePage() {
+  const { sharedSessionPendingRedirect, clearSharedSessionRedirect } = useAuth()
   const session = useSession()
+  const navigate = useNavigate()
   const branding = useBranding()
   const prefs = usePreferences()
+  const isAnonymous = !session.username
   const recents = useRecentConnections(session.username)
   const favorites = useFavorites(session.username)
   const favoriteKeys = useMemo(() => new Set(favorites.map((f) => f.key)), [favorites])
@@ -144,6 +163,21 @@ export function HomePage() {
     queryFn: ({ signal }) => getAllConnectionTrees(session.availableDataSources, signal),
     staleTime: 15_000,
   })
+
+  // Auto-launch directly into a shared target when arriving via ?key=... share link.
+  useEffect(() => {
+    if (!sharedSessionPendingRedirect || isLoading) return
+    const sharedTrees = trees.filter((t) => t.dataSource.endsWith('-shared'))
+    const candidateTrees = sharedTrees.length > 0 ? sharedTrees : isAnonymous ? trees : []
+    const targets: Array<{ id: string; type: 'c' | 'g'; dataSource: string }> = []
+    for (const tree of candidateTrees) {
+      collectConnectables(tree.dataSource, tree.root, targets)
+    }
+    clearSharedSessionRedirect()
+    if (targets.length === 1) {
+      navigate(clientPath(targets[0]), { replace: true })
+    }
+  }, [sharedSessionPendingRedirect, isLoading, trees, isAnonymous, clearSharedSessionRedirect, navigate])
 
   const stats = useMemo<TreeStats>(() => {
     const acc: TreeStats = {
@@ -302,7 +336,7 @@ export function HomePage() {
         </div>
 
         {/* Pinned / Favorite targets */}
-        {favorites.length > 0 && !search && !protocolFilter && (
+        {!isAnonymous && favorites.length > 0 && !search && !protocolFilter && (
           <section aria-labelledby="favorites-heading">
             <div className="mb-2.5 flex items-center justify-between">
               <h2 id="favorites-heading" className="eyebrow inline-flex items-center gap-1.5">
@@ -368,7 +402,7 @@ export function HomePage() {
         )}
 
         {/* Recent connections */}
-        {prefs.showRecentConnections && recents.length > 0 && !search && !protocolFilter && (
+        {!isAnonymous && prefs.showRecentConnections && recents.length > 0 && !search && !protocolFilter && (
           <section aria-labelledby="recent-heading">
             <div className="mb-2.5 flex items-center justify-between">
               <h2 id="recent-heading" className="eyebrow">
@@ -688,26 +722,28 @@ function ConnectionRow({
         className="col-span-7 sm:col-span-6 flex min-w-0 items-center gap-2"
         style={{ paddingLeft: `${depth * 20}px` }}
       >
-        <button
-          type="button"
-          title={isFav ? 'Unpin target' : 'Pin to top'}
-          aria-label={isFav ? `Unpin ${connection.name}` : `Pin ${connection.name}`}
-          onClick={() =>
-            toggleFavorite(username, {
-              identifier,
-              name: connection.name,
-              protocol: connection.protocol,
-            })
-          }
-          className={clsx(
-            'rounded p-1 transition-colors shrink-0',
-            isFav
-              ? 'text-warn-400 hover:bg-ink-700/60'
-              : 'text-ink-600 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-ink-200 hover:bg-ink-700/60',
-          )}
-        >
-          <StarIcon className={clsx('w-3.5 h-3.5', isFav && 'fill-current')} />
-        </button>
+        {username && (
+          <button
+            type="button"
+            title={isFav ? 'Unpin target' : 'Pin to top'}
+            aria-label={isFav ? `Unpin ${connection.name}` : `Pin ${connection.name}`}
+            onClick={() =>
+              toggleFavorite(username, {
+                identifier,
+                name: connection.name,
+                protocol: connection.protocol,
+              })
+            }
+            className={clsx(
+              'rounded p-1 transition-colors shrink-0',
+              isFav
+                ? 'text-warn-400 hover:bg-ink-700/60'
+                : 'text-ink-600 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-ink-200 hover:bg-ink-700/60',
+            )}
+          >
+            <StarIcon className={clsx('w-3.5 h-3.5', isFav && 'fill-current')} />
+          </button>
+        )}
 
         <Link to={path} className="flex min-w-0 flex-1 items-center gap-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-ink-900 text-ink-300 border hairline transition-colors group-hover:border-avocado-500/40 group-hover:text-avocado-400">

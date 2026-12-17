@@ -234,6 +234,15 @@ export function LoginPage() {
               </div>
             )}
 
+            {signOutReason === 'invalid_share_key' && !error && !hint && (
+              <div className="mb-5 flex items-start gap-2.5 rounded-lg bg-warn-900/70 px-3.5 py-2.5 text-xs text-warn-400 ring-1 ring-warn-400/25">
+                <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  This shared session link is invalid or has expired. Sign in below or request a new link.
+                </span>
+              </div>
+            )}
+
             {hint && (
               <div className="mb-5 rounded-lg bg-ink-800 px-3.5 py-2.5 text-xs text-ink-200 border hairline">
                 {hint}

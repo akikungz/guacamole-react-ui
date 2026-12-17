@@ -16,23 +16,21 @@ services:
     image: ghcr.io/akikungz/guacamole-react-ui:latest
     restart: unless-stopped
     environment:
-      GUACAMOLE_UPSTREAM: http://guacamole:8080/guacamole
       CUSTOM_API_UPSTREAM: http://custom-api:3001
     ports:
       - target: 80
         published: "8080"
         protocol: tcp
+    networks:
+      - default
     depends_on:
-      - guacamole
-      - custom-api
+      custom-api:
+        condition: service_healthy
     x-casaos:
       envs:
-        - container: GUACAMOLE_UPSTREAM
-          description:
-            en_us: Internal URL of the Apache Guacamole webapp
         - container: CUSTOM_API_UPSTREAM
           description:
-            en_us: Internal URL of the Rust customization & security policy API
+            en_us: Internal URL of the Rust Bastion Gateway & customization API
       ports:
         - container: "80"
           description:
@@ -51,6 +49,9 @@ services:
       POSTGRES_PASSWORD: guacamole_change_me
       GUACAMOLE_URL: http://guacamole:8080/guacamole
       RUST_LOG: guacamole_custom_api=info,tower_http=info
+    networks:
+      - default
+      - backend_internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,6 +70,8 @@ services:
 
   guacamole:
     image: guacamole/guacamole:1.6.0
+    group_add:
+      - "1000"
     restart: unless-stopped
     environment:
       GUACD_HOSTNAME: guacd
@@ -83,6 +86,9 @@ services:
         source: /DATA/AppData/guacamole-react-ui/recordings
         target: /record
         read_only: true
+    networks:
+      - backend_internal
+      - guacd_net
     depends_on:
       postgres:
         condition: service_healthy
@@ -105,6 +111,8 @@ services:
       - type: bind
         source: /DATA/AppData/guacamole-react-ui/recordings
         target: /record
+    networks:
+      - guacd_net
     depends_on:
       initdb:
         condition: service_completed_successfully
@@ -129,6 +137,8 @@ services:
       - type: bind
         source: /DATA/AppData/guacamole-react-ui/pgdata
         target: /var/lib/postgresql/data
+    networks:
+      - backend_internal
     depends_on:
       initdb:
         condition: service_completed_successfully
@@ -160,7 +170,9 @@ services:
           chmod 644 /initdb/001-schema.sql
         fi
         mkdir -p /record
-        chmod 1777 /record
+        chown -R 1000:1001 /record
+        find /record -type d -exec chmod 2750 {} +
+        find /record -type f -exec chmod 0640 {} +
     volumes:
       - type: bind
         source: /DATA/AppData/guacamole-react-ui/initdb
@@ -168,6 +180,12 @@ services:
       - type: bind
         source: /DATA/AppData/guacamole-react-ui/recordings
         target: /record
+
+networks:
+  default:
+  backend_internal:
+    internal: true
+  guacd_net:
 
 x-casaos:
   architectures:

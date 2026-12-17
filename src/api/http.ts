@@ -46,6 +46,8 @@ export interface RequestOptions {
   json?: unknown
   /** application/x-www-form-urlencoded body. */
   form?: Record<string, string>
+  /** Optional custom HTTP headers. */
+  headers?: Record<string, string>
   signal?: AbortSignal
   /** Explicit token to use instead of the current session token. */
   token?: string | null
@@ -54,7 +56,7 @@ export interface RequestOptions {
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', query, json, form, signal, silentAuth } = options
+  const { method = 'GET', query, json, form, headers: extraHeaders, signal, silentAuth } = options
   const token = options.token === undefined ? getToken() : options.token
 
   const url = new URL(apiUrl(path), window.location.href)
@@ -65,7 +67,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     }
   }
 
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = { ...(extraHeaders ?? {}), Accept: 'application/json' }
   if (token) headers['Guacamole-Token'] = token
 
   let body: BodyInit | undefined

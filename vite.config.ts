@@ -2,26 +2,36 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 
-// The dev server proxies Guacamole's REST API and tunnels so the SPA can be
-// served same-origin, exactly like the nginx container does in production.
-//   GUACAMOLE_URL=http://localhost:8081/guacamole npm run dev
+// The dev server proxies /custom-api, /api, /websocket-tunnel, and /tunnel
+// through the Rust Bastion Gateway (custom-api) so server-side enforcement
+// works identically to nginx in production.
+//   CUSTOM_API_URL=http://localhost:8080 npm run dev
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
+  const customApiTarget = (env.CUSTOM_API_URL || 'http://localhost:8080').replace(/\/$/, '')
+  const directGuac = env.DIRECT_GUACAMOLE_PROXY === 'true'
   const target = (env.GUACAMOLE_URL || 'http://localhost:8081/guacamole').replace(/\/$/, '')
-  const customApiTarget = (env.CUSTOM_API_URL || 'http://localhost:3001').replace(/\/$/, '')
   const upstream = new URL(target)
   const prefix = upstream.pathname.replace(/\/$/, '')
 
-  const proxyEntry = (ws = false) => ({
+  const directProxyEntry = (ws = false) => ({
     target: upstream.origin,
     changeOrigin: true,
     ws,
     rewrite: (path: string) => prefix + path,
   })
 
-  const customApiProxy = {
+  const gatewayProxyEntry = (ws = false) => ({
     target: customApiTarget,
     changeOrigin: true,
+    ws,
+  })
+
+  const proxy = {
+    '/custom-api': gatewayProxyEntry(),
+    '/api': directGuac ? directProxyEntry() : gatewayProxyEntry(),
+    '/websocket-tunnel': directGuac ? directProxyEntry(true) : gatewayProxyEntry(true),
+    '/tunnel': directGuac ? directProxyEntry() : gatewayProxyEntry(),
   }
 
   return {
@@ -29,20 +39,10 @@ export default defineConfig(({ mode }) => {
     server: {
       host: true,
       port: 5173,
-      proxy: {
-        '/api': proxyEntry(),
-        '/custom-api': customApiProxy,
-        '/websocket-tunnel': proxyEntry(true),
-        '/tunnel': proxyEntry(),
-      },
+      proxy,
     },
     preview: {
-      proxy: {
-        '/api': proxyEntry(),
-        '/custom-api': customApiProxy,
-        '/websocket-tunnel': proxyEntry(true),
-        '/tunnel': proxyEntry(),
-      },
+      proxy,
     },
     build: {
       sourcemap: true,

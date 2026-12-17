@@ -50,6 +50,7 @@ export interface ConnectStringOptions {
   type: 'c' | 'g' | 'a'
   width: number
   height: number
+  accessGrant?: string
 }
 
 import { getPreferences } from '../lib/preferences'
@@ -71,6 +72,7 @@ export async function buildConnectString(opts: ConnectStringOptions): Promise<st
   params.append('GUAC_HEIGHT', String(optimalHeight))
   params.append('GUAC_DPI', String(optimalDpi))
   params.append('GUAC_TIMEZONE', timezone)
+  if (opts.accessGrant) params.append('GUAC_ACCESS_GRANT', opts.accessGrant)
 
   for (const mime of getSupportedAudioMimetypes()) params.append('GUAC_AUDIO', mime)
   for (const mime of getSupportedVideoMimetypes()) params.append('GUAC_VIDEO', mime)

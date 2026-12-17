@@ -22,7 +22,9 @@ services:
           chmod 644 /initdb/001-schema.sql
         fi
         mkdir -p /record
-        chmod 1777 /record
+        chown -R 1000:1001 /record
+        find /record -type d -exec chmod 2750 {} +
+        find /record -type f -exec chmod 0640 {} +
     volumes:
       - initdb:/initdb
       - recordings:/record
@@ -37,6 +39,8 @@ services:
     volumes:
       - initdb:/docker-entrypoint-initdb.d:ro
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend_internal
     depends_on:
       initdb:
         condition: service_completed_successfully
@@ -51,10 +55,14 @@ services:
     image: guacamole/guacd:1.6.0
     volumes:
       - recordings:/record
+    networks:
+      - guacd_net
     restart: unless-stopped
 
   guacamole:
     image: guacamole/guacamole:1.6.0
+    group_add:
+      - "1000"
     environment:
       GUACD_HOSTNAME: guacd
       POSTGRESQL_HOSTNAME: postgres
@@ -65,6 +73,9 @@ services:
       RECORDING_SEARCH_PATH: /record
     volumes:
       - recordings:/record:ro
+    networks:
+      - backend_internal
+      - guacd_net
     depends_on:
       postgres:
         condition: service_healthy
@@ -80,6 +91,9 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-guacamole_user}:${POSTGRES_PASSWORD:-guacamole_pass}@postgres:5432/${POSTGRES_DB:-guacamole_db}
       GUACAMOLE_URL: http://guacamole:8080/guacamole
       RUST_LOG: guacamole_custom_api=info,tower_http=info
+    networks:
+      - default
+      - backend_internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -95,14 +109,21 @@ services:
   ui:
     image: ghcr.io/${IMAGE_OWNER:-akikungz}/guacamole-react-ui:${IMAGE_TAG:-latest}
     environment:
-      GUACAMOLE_UPSTREAM: http://guacamole:8080/guacamole
       CUSTOM_API_UPSTREAM: http://custom-api:3001
     ports:
       - "${UI_PORT:-8080}:80"
+    networks:
+      - default
     depends_on:
-      - guacamole
-      - custom-api
+      custom-api:
+        condition: service_healthy
     restart: unless-stopped
+
+networks:
+  default:
+  backend_internal:
+    internal: true
+  guacd_net:
 
 volumes:
   initdb:

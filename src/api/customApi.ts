@@ -222,44 +222,109 @@ export function deleteServerFavorite(key: string): Promise<void> {
 // ---- Governance & Session Audit Log -----------------------------------------
 
 export interface AuditEvent {
+  seq: number
   id: string
   eventType: string
   actor: string
+  actorIp: string
   targetType: string
   targetName: string
   reason: string
   detail: Record<string, unknown>
   createdAt: number
+  prevHash: string
+  eventHash: string
 }
 
-export function fetchAuditEvents(params?: {
+export interface AuditEventPage {
+  items: AuditEvent[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface AuditVerifyResult {
+  valid: boolean
+  checkedCount: number
+  headHash: string | null
+  brokenAtSeq: number | null
+  brokenEventId: string | null
+}
+
+export interface SessionAccessGrant {
+  event: AuditEvent
+  grantToken: string
+  expiresAt: number
+}
+
+export interface AuditQueryOptions {
   search?: string
   eventType?: string
+  actor?: string
+  from?: number
+  to?: number
   limit?: number
-}): Promise<AuditEvent[]> {
+  offset?: number
+}
+
+function buildAuditQueryString(params?: AuditQueryOptions): string {
   const qs = new URLSearchParams()
   if (params?.search) qs.set('search', params.search)
   if (params?.eventType) qs.set('eventType', params.eventType)
-  if (params?.limit) qs.set('limit', String(params.limit))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return customRequest<AuditEvent[]>(`audit/events${suffix}`)
+  if (params?.actor) qs.set('actor', params.actor)
+  if (params?.from !== undefined) qs.set('from', String(params.from))
+  if (params?.to !== undefined) qs.set('to', String(params.to))
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset))
+  return qs.toString() ? `?${qs.toString()}` : ''
+}
+
+export function fetchAuditEvents(params?: AuditQueryOptions): Promise<AuditEventPage> {
+  return customRequest<AuditEventPage>(`audit/events${buildAuditQueryString(params)}`)
+}
+
+export function verifyAuditChain(): Promise<AuditVerifyResult> {
+  return customRequest<AuditVerifyResult>('audit/verify')
+}
+
+export async function downloadServerAuditCsv(params?: AuditQueryOptions): Promise<void> {
+  const headers: Record<string, string> = {}
+  const token = currentToken()
+  if (token) headers['Guacamole-Token'] = token
+
+  const res = await fetch(customApiUrl(`audit/export.csv${buildAuditQueryString(params)}`), {
+    method: 'GET',
+    headers,
+    credentials: 'same-origin',
+  })
+  if (!res.ok) {
+    throw new CustomApiError(res.status, `Unable to export audit CSV (HTTP ${res.status}).`, 'EXPORT_ERROR')
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `bastion-audit-log-${new Date().toISOString().slice(0, 10)}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
 }
 
 export function postSessionAccessAudit(payload: {
+  dataSource: string
+  targetType: 'c' | 'g' | 'a'
+  targetId: string
   connectionName: string
   protocol?: string
   ticketId?: string
   reason: string
-}): Promise<AuditEvent> {
-  return customRequest<AuditEvent>('audit/session-access', { method: 'POST', json: payload })
+}): Promise<SessionAccessGrant> {
+  return customRequest<SessionAccessGrant>('audit/session-access', { method: 'POST', json: payload })
 }
 
-export function postAdminAuditEvent(payload: {
-  eventType: string
-  targetType?: string
-  targetName?: string
-  reason?: string
-  detail?: Record<string, unknown>
-}): Promise<AuditEvent> {
-  return customRequest<AuditEvent>('audit/events', { method: 'POST', json: payload })
+export function postSessionKeepalive(): Promise<{ ok: boolean; refreshedTunnels: number }> {
+  return customRequest<{ ok: boolean; refreshedTunnels: number }>('sessions/keepalive', {
+    method: 'POST',
+  })
 }

@@ -405,19 +405,45 @@ impl UpsertFavoriteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditEventDto {
+    pub seq: i64,
     pub id: String,
     pub event_type: String,
     pub actor: String,
+    pub actor_ip: String,
     pub target_type: String,
     pub target_name: String,
     pub reason: String,
     pub detail: Value,
     pub created_at: i64,
+    pub prev_hash: String,
+    pub event_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEventPageDto {
+    pub items: Vec<AuditEventDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditVerifyResponse {
+    pub valid: bool,
+    pub checked_count: usize,
+    pub head_hash: Option<String>,
+    pub broken_at_seq: Option<i64>,
+    pub broken_event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAccessLogRequest {
+    pub data_source: String,
+    pub target_type: String,
+    pub target_id: String,
     pub connection_name: String,
     pub protocol: Option<String>,
     pub ticket_id: Option<String>,
@@ -426,6 +452,17 @@ pub struct SessionAccessLogRequest {
 
 impl SessionAccessLogRequest {
     pub fn validate(&self) -> Result<(), ApiError> {
+        if self.data_source.trim().is_empty() || self.data_source.len() > 128 {
+            return Err(ApiError::BadRequest("dataSource is required.".into()));
+        }
+        if !matches!(self.target_type.as_str(), "c" | "g" | "a") {
+            return Err(ApiError::BadRequest(
+                "targetType must be 'c', 'g', or 'a'.".into(),
+            ));
+        }
+        if self.target_id.trim().is_empty() || self.target_id.len() > 128 {
+            return Err(ApiError::BadRequest("targetId is required.".into()));
+        }
         if self.connection_name.trim().is_empty() || self.connection_name.len() > 255 {
             return Err(ApiError::BadRequest("connectionName is required.".into()));
         }
@@ -443,33 +480,12 @@ impl SessionAccessLogRequest {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateAuditEventRequest {
-    pub event_type: String,
-    #[serde(default)]
-    pub target_type: String,
-    #[serde(default)]
-    pub target_name: String,
-    #[serde(default)]
-    pub reason: String,
-    pub detail: Option<Value>,
-}
-
-impl CreateAuditEventRequest {
-    pub fn validate(&self) -> Result<(), ApiError> {
-        let et = self.event_type.trim();
-        if et.is_empty()
-            || et.len() > 64
-            || !et.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            return Err(ApiError::BadRequest("Invalid eventType.".into()));
-        }
-        if self.reason.len() > 500 {
-            return Err(ApiError::BadRequest("reason must be 500 characters or fewer.".into()));
-        }
-        Ok(())
-    }
+pub struct SessionAccessGrantResponse {
+    pub event: AuditEventDto,
+    pub grant_token: String,
+    pub expires_at: i64,
 }
 
 /// Helper to decode a JSONB column into a typed map safely.

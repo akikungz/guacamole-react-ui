@@ -2,9 +2,10 @@ use std::time::{Duration, Instant};
 
 use axum::{
     extract::FromRequestParts,
-    http::request::Parts,
+    http::{HeaderMap, request::Parts},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     error::ApiError,
@@ -18,6 +19,7 @@ pub struct AuthenticatedUser {
     pub data_source: String,
     pub is_admin: bool,
     pub can_manage_templates: bool,
+    pub is_anonymous: bool,
 }
 
 /// Axum extractor for any valid Guacamole user.
@@ -35,7 +37,8 @@ pub struct TemplateEditorUser(pub AuthenticatedUser);
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GuacTokenResponse {
-    username: String,
+    #[serde(default)]
+    username: Option<String>,
     data_source: String,
     #[serde(default)]
     available_data_sources: Vec<String>,
@@ -48,7 +51,39 @@ struct GuacPermissionsResponse {
     system_permissions: Vec<String>,
 }
 
-async fn verify_token(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
+/// Compute a stable lowercase SHA-256 hex digest of an auth token (never store raw tokens).
+pub fn hash_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Extract the originating client IP from X-Forwarded-For / X-Real-IP headers.
+pub fn extract_client_ip(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').map(str::trim).find(|s| !s.is_empty()) {
+            return first.chars().take(64).collect();
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = xri.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(64).collect();
+        }
+    }
+    String::new()
+}
+
+pub async fn evict_cached_token(state: &AppState, token: &str) {
+    let mut cache = state.auth_cache.write().await;
+    cache.remove(token);
+}
+
+pub async fn verify_token_str(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
     let now = Instant::now();
     {
         let cache = state.auth_cache.read().await;
@@ -80,42 +115,52 @@ async fn verify_token(state: &AppState, token: &str) -> Result<AuthenticatedUser
         .await
         .map_err(|e| ApiError::UpstreamAuth(format!("Malformed token response: {e}")))?;
 
+    let raw_username = auth.username.unwrap_or_default();
+    let is_anonymous = raw_username.trim().is_empty();
+    let username = if is_anonymous {
+        "anonymous-share".to_string()
+    } else {
+        raw_username
+    };
+
     // Check effective system permissions across the user's primary / available data sources.
     let mut is_admin = false;
     let mut can_manage_templates = false;
 
-    let mut sources = vec![auth.data_source.clone()];
-    for ds in auth.available_data_sources {
-        if !ds.ends_with("-shared") && !sources.contains(&ds) {
-            sources.push(ds);
+    if !is_anonymous {
+        let mut sources = vec![auth.data_source.clone()];
+        for ds in auth.available_data_sources {
+            if !ds.ends_with("-shared") && !sources.contains(&ds) {
+                sources.push(ds);
+            }
         }
-    }
 
-    for ds in sources {
-        let perm_url = format!(
-            "{}/api/session/data/{}/self/effectivePermissions",
-            state.config.guacamole_url, ds
-        );
-        if let Ok(perm_resp) = state
-            .http
-            .get(&perm_url)
-            .header("Guacamole-Token", token)
-            .send()
-            .await
-        {
-            if perm_resp.status().is_success() {
-                if let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
-                    if perms.system_permissions.iter().any(|p| p == "ADMINISTER") {
-                        is_admin = true;
-                        can_manage_templates = true;
-                        break;
-                    }
-                    if perms
-                        .system_permissions
-                        .iter()
-                        .any(|p| p == "CREATE_CONNECTION")
-                    {
-                        can_manage_templates = true;
+        for ds in sources {
+            let perm_url = format!(
+                "{}/api/session/data/{}/self/effectivePermissions",
+                state.config.guacamole_url, ds
+            );
+            if let Ok(perm_resp) = state
+                .http
+                .get(&perm_url)
+                .header("Guacamole-Token", token)
+                .send()
+                .await
+            {
+                if perm_resp.status().is_success() {
+                    if let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
+                        if perms.system_permissions.iter().any(|p| p == "ADMINISTER") {
+                            is_admin = true;
+                            can_manage_templates = true;
+                            break;
+                        }
+                        if perms
+                            .system_permissions
+                            .iter()
+                            .any(|p| p == "CREATE_CONNECTION")
+                        {
+                            can_manage_templates = true;
+                        }
                     }
                 }
             }
@@ -123,10 +168,11 @@ async fn verify_token(state: &AppState, token: &str) -> Result<AuthenticatedUser
     }
 
     let user = AuthenticatedUser {
-        username: auth.username,
+        username,
         data_source: auth.data_source,
         is_admin,
         can_manage_templates,
+        is_anonymous,
     };
 
     let ttl = Duration::from_secs(state.config.auth_cache_ttl_secs);
@@ -146,14 +192,17 @@ async fn verify_token(state: &AppState, token: &str) -> Result<AuthenticatedUser
     Ok(user)
 }
 
-fn extract_token(parts: &Parts) -> Result<&str, ApiError> {
-    parts
-        .headers
+pub fn extract_token_header(headers: &HeaderMap) -> Result<&str, ApiError> {
+    headers
         .get("Guacamole-Token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::Unauthorized("Missing Guacamole-Token header.".into()))
+}
+
+fn extract_token(parts: &Parts) -> Result<&str, ApiError> {
+    extract_token_header(&parts.headers)
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -164,7 +213,7 @@ impl FromRequestParts<AppState> for AuthUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let token = extract_token(parts)?;
-        let user = verify_token(state, token).await?;
+        let user = verify_token_str(state, token).await?;
         Ok(AuthUser(user))
     }
 }

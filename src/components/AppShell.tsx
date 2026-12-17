@@ -125,6 +125,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth()
   const session = useSession()
+  const displayUsername = session.username || 'Shared Guest'
   const branding = useBranding()
   const location = useLocation()
 
@@ -569,10 +570,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 className="flex items-center gap-2 rounded-lg bg-ink-850 px-2 py-1 text-xs text-ink-100 border hairline transition-colors hover:bg-ink-800"
               >
                 <span className="flex h-6 w-6 items-center justify-center rounded-md bg-avocado-500/16 font-mono text-[0.6875rem] font-semibold text-avocado-300 ring-1 ring-inset ring-avocado-500/30">
-                  {initials(session.username)}
+                  {initials(displayUsername)}
                 </span>
                 <span className="hidden sm:inline font-medium max-w-32 truncate">
-                  {session.username}
+                  {displayUsername}
                 </span>
                 <ChevronDownIcon
                   className={clsx(
@@ -590,7 +591,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="px-3 py-2 border-b hairline mb-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-ink-50 truncate">
-                        {session.username}
+                        {displayUsername}
                       </span>
                       {isAdmin && (
                         <span className="rounded bg-avocado-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-avocado-300">
@@ -633,18 +634,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </Link>
                     </>
                   )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false)
-                      setPasswordModalOpen(true)
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
-                  >
-                    <KeyIcon className="w-4 h-4 text-ink-400" />
-                    Change password
-                  </button>
+                  {Boolean(session.username) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        setPasswordModalOpen(true)
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                    >
+                      <KeyIcon className="w-4 h-4 text-ink-400" />
+                      Change password
+                    </button>
+                  )}
                   <div className="my-1 border-t hairline" />
                   <button
                     id="sign-out-button"

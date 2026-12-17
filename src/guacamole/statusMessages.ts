@@ -26,6 +26,7 @@ const TUNNEL_MESSAGES: Record<number, string> = {
   0x0205: 'This connection is currently in use and concurrent access is not allowed.',
   0x0207: 'The Guacamole server is unreachable. Check your network connection.',
   0x0208: 'The Guacamole server is not currently accepting connections.',
+  0x020a: 'The connection was closed due to inactivity.',
   0x0301: 'Your session is no longer authenticated. Please sign in again.',
   0x0303: 'You do not have permission to access this connection.',
   0x0308: 'The connection timed out waiting for a response from your browser.',

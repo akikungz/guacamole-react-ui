@@ -9,15 +9,15 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderName, HeaderValue, Method},
-    routing::{delete, get, post},
+    routing::{any, delete, get, post},
 };
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tower_http::{
-    cors::{Any, CorsLayer},
+    cors::CorsLayer,
     limit::RequestBodyLimitLayer,
     trace::TraceLayer,
 };
@@ -44,7 +44,8 @@ async fn capabilities(AuthUser(user): AuthUser) -> Json<Value> {
         "username": user.username,
         "dataSource": user.data_source,
         "isAdmin": user.is_admin,
-        "canManageTemplates": user.can_manage_templates
+        "canManageTemplates": user.can_manage_templates,
+        "isAnonymous": user.is_anonymous
     }))
 }
 
@@ -63,7 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         host = %cfg.host,
         port = cfg.port,
         guacamole_url = %cfg.guacamole_url,
-        "Starting guacamole-custom-api"
+        retention_days = cfg.audit_retention_days,
+        "Starting guacamole-custom-api bastion gateway"
     );
 
     // Connect to PostgreSQL with retries (handles container startup ordering cleanly).
@@ -84,29 +86,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Apply embedded SQLx migrations automatically on startup.
     sqlx::migrate!("./migrations").run(&db).await?;
-    tracing::info!("PostgreSQL customization migrations applied");
-
-    let cors = match &cfg.cors_origin {
-        Some(origin) => {
-            let val = HeaderValue::from_str(origin)?;
-            CorsLayer::new()
-                .allow_origin(val)
-                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-                .allow_headers([
-                    HeaderName::from_static("content-type"),
-                    HeaderName::from_static("guacamole-token"),
-                ])
-        }
-        None => CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-            .allow_headers([
-                HeaderName::from_static("content-type"),
-                HeaderName::from_static("guacamole-token"),
-            ]),
-    };
+    tracing::info!("PostgreSQL customization & bastion hardening migrations applied");
 
     let state = AppState::new(db, cfg.clone());
+    routes::audit::spawn_audit_retention_task(state.clone());
 
     let api_routes = Router::new()
         .route("/health", get(health))
@@ -149,22 +132,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(routes::favorites::list_favorites).put(routes::favorites::upsert_favorite),
         )
         .route("/favorites/{*key}", delete(routes::favorites::delete_favorite))
-        .route(
-            "/audit/events",
-            get(routes::audit::list_audit_events).post(routes::audit::create_admin_audit_event),
-        )
-        .route("/audit/session-access", post(routes::audit::log_session_access));
+        .route("/audit/events", get(routes::audit::list_audit_events))
+        .route("/audit/verify", get(routes::audit::verify_audit_chain))
+        .route("/audit/export.csv", get(routes::audit::export_audit_csv))
+        .route("/audit/session-access", post(routes::audit::log_session_access))
+        .route("/sessions/keepalive", post(routes::gateway::keepalive_session))
+        // Keep 2 MiB payload cap scoped to custom-api endpoints (logos & thumbnails)
+        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
 
-    let app = Router::new()
+    let mut app = Router::new()
         .nest("/custom-api", api_routes)
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)) // 2 MiB max payload (logos & thumbnails)
-        .layer(cors)
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .route("/api/{*path}", any(routes::gateway::proxy_guac_api))
+        .route("/websocket-tunnel", get(routes::gateway::proxy_websocket_tunnel))
+        .route("/tunnel", any(routes::gateway::proxy_http_tunnel))
+        .layer(DefaultBodyLimit::disable())
+        .layer(TraceLayer::new_for_http());
+
+    // Strict CORS: only emit Access-Control-Allow-Origin when explicit CORS_ORIGIN allowlist is set.
+    if let Some(origins_str) = &cfg.cors_origin {
+        let origins: Vec<HeaderValue> = origins_str
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| HeaderValue::from_str(s).ok())
+            .collect();
+        if !origins.is_empty() {
+            let cors = CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::HEAD,
+                ])
+                .allow_headers([
+                    HeaderName::from_static("content-type"),
+                    HeaderName::from_static("guacamole-token"),
+                    HeaderName::from_static("guacamole-tunnel-token"),
+                    HeaderName::from_static("x-audit-reason"),
+                    HeaderName::from_static("x-audit-reason-encoding"),
+                ]);
+            app = app.layer(cors);
+        }
+    }
+
+    let app = app.with_state(state);
 
     let addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = TcpListener::bind(&addr).await?;
-    tracing::info!("Listening on http://{addr}/custom-api");
+    tracing::info!("Listening on http://{addr} (custom-api + bastion gateway)");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())

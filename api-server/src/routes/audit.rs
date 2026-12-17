@@ -1,46 +1,80 @@
+use std::{fmt::Write, sync::Arc};
+
 use axum::{
     Json,
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool};
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use tokio::net::UdpSocket;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AdminUser, AuthUser},
+    auth::{AdminUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
+    config::Config,
     error::ApiResult,
-    models::{AuditEventDto, CreateAuditEventRequest, SessionAccessLogRequest},
+    models::{
+        AuditEventDto, AuditEventPageDto, AuditVerifyResponse, SessionAccessGrantResponse,
+        SessionAccessLogRequest,
+    },
     state::AppState,
 };
 
 #[derive(FromRow)]
 struct AuditRow {
+    seq: i64,
     id: String,
     event_type: String,
     actor: String,
+    actor_ip: String,
     target_type: String,
     target_name: String,
     reason: String,
     detail: Value,
     created_at: DateTime<Utc>,
+    prev_hash: String,
+    event_hash: String,
 }
 
 impl From<AuditRow> for AuditEventDto {
     fn from(r: AuditRow) -> Self {
         Self {
+            seq: r.seq,
             id: r.id,
             event_type: r.event_type,
             actor: r.actor,
+            actor_ip: r.actor_ip,
             target_type: r.target_type,
             target_name: r.target_name,
             reason: r.reason,
             detail: r.detail,
             created_at: r.created_at.timestamp_millis(),
+            prev_hash: r.prev_hash,
+            event_hash: r.event_hash,
         }
     }
+}
+
+#[derive(FromRow, Clone)]
+pub struct VerifyAuditRow {
+    pub seq: i64,
+    pub id: String,
+    pub event_type: String,
+    pub actor: String,
+    pub actor_ip: String,
+    pub target_type: String,
+    pub target_name: String,
+    pub reason: String,
+    pub detail_text: String,
+    pub created_ms: i64,
+    pub prev_hash: String,
+    pub event_hash: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,153 +82,593 @@ impl From<AuditRow> for AuditEventDto {
 pub struct AuditQueryParams {
     pub search: Option<String>,
     pub event_type: Option<String>,
+    pub actor: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
-/// Internal best-effort helper used by governance routes (branding, security policy, etc.).
+fn emit_structured_and_siem(http: Client, config: Arc<Config>, dto: AuditEventDto) {
+    tracing::info!(
+        target: "bastion_audit",
+        seq = dto.seq,
+        id = %dto.id,
+        event_type = %dto.event_type,
+        actor = %dto.actor,
+        actor_ip = %dto.actor_ip,
+        target_type = %dto.target_type,
+        target_name = %dto.target_name,
+        event_hash = %dto.event_hash,
+        "audit_event"
+    );
+
+    if let Some(webhook_url) = config.audit_webhook_url.clone() {
+        let client = http.clone();
+        let payload = dto.clone();
+        tokio::spawn(async move {
+            let res = client
+                .post(&webhook_url)
+                .header("X-Bastion-Event", &payload.event_type)
+                .header("X-Bastion-Hash", &payload.event_hash)
+                .json(&payload)
+                .send()
+                .await;
+            if let Err(err) = res {
+                tracing::warn!(error = %err, "Failed to deliver audit event to webhook");
+            }
+        });
+    }
+
+    if let Some(syslog_addr) = config.audit_syslog_addr.clone() {
+        tokio::spawn(async move {
+            let ts = DateTime::<Utc>::from_timestamp_millis(dto.created_at)
+                .unwrap_or_else(Utc::now)
+                .to_rfc3339();
+            let sanitize_sd = |s: &str| s.replace(['"', '\\', ']'], "_");
+            let msg = format!(
+                "<134>1 {} guacamole-bastion custom-api - {} [bastion@0 seq=\"{}\" actor=\"{}\" ip=\"{}\" target=\"{}\" hash=\"{}\"] {}",
+                ts,
+                sanitize_sd(&dto.event_type),
+                dto.seq,
+                sanitize_sd(&dto.actor),
+                sanitize_sd(&dto.actor_ip),
+                sanitize_sd(&dto.target_name),
+                dto.event_hash,
+                dto.reason.replace(['\r', '\n'], " "),
+            );
+            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
+                if let Err(err) = sock.send_to(msg.as_bytes(), &syslog_addr).await {
+                    tracing::warn!(error = %err, "Failed to deliver audit event to syslog");
+                }
+            }
+        });
+    }
+}
+
+/// Authoritative server-side audit recorder (triggers PostgreSQL SHA-256 chain + SIEM forwarding).
+#[allow(clippy::too_many_arguments)]
 pub async fn record_audit_event(
-    db: &PgPool,
+    state: &AppState,
     event_type: &str,
     actor: &str,
+    actor_ip: &str,
     target_type: &str,
     target_name: &str,
     reason: &str,
     detail: Value,
 ) {
     let id = format!("aud-{}", Uuid::new_v4());
-    let res = sqlx::query(
+    let res: Result<AuditRow, sqlx::Error> = sqlx::query_as(
         r#"
-        INSERT INTO guac_ui_audit_events (id, event_type, actor, target_type, target_name, reason, detail)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO guac_ui_audit_events (
+            id, event_type, actor, actor_ip, target_type, target_name, reason, detail
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING seq, id, event_type, actor, actor_ip, target_type, target_name,
+                  reason, detail, created_at, prev_hash, event_hash
         "#,
     )
     .bind(&id)
     .bind(event_type)
     .bind(actor)
+    .bind(actor_ip)
     .bind(target_type)
     .bind(target_name)
     .bind(reason)
     .bind(detail)
-    .execute(db)
+    .fetch_one(&state.db)
     .await;
 
-    if let Err(err) = res {
-        tracing::warn!(error = %err, event_type, actor, "Failed to persist audit event");
+    match res {
+        Ok(row) => {
+            let dto: AuditEventDto = row.into();
+            emit_structured_and_siem(state.http.clone(), state.config.clone(), dto);
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, event_type, actor, "Failed to persist audit event");
+        }
     }
 }
 
-/// GET /custom-api/audit/events (admin only)
+struct NormalizedFilters {
+    event_type: Option<String>,
+    actor: Option<String>,
+    search: Option<String>,
+    from_ts: Option<DateTime<Utc>>,
+    to_ts: Option<DateTime<Utc>>,
+}
+
+fn normalize_filters(params: &AuditQueryParams) -> NormalizedFilters {
+    NormalizedFilters {
+        event_type: params
+            .event_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_uppercase),
+        actor: params
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase),
+        search: params
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.to_lowercase())),
+        from_ts: params.from.and_then(DateTime::<Utc>::from_timestamp_millis),
+        to_ts: params.to.and_then(DateTime::<Utc>::from_timestamp_millis),
+    }
+}
+
+/// GET /custom-api/audit/events (admin only, paginated with date range & total count)
 pub async fn list_audit_events(
     State(state): State<AppState>,
     AdminUser(_user): AdminUser,
     Query(params): Query<AuditQueryParams>,
-) -> ApiResult<Json<Vec<AuditEventDto>>> {
-    let limit = params.limit.unwrap_or(200).clamp(1, 500);
-    let search = params
-        .search
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{}%", s.to_lowercase()));
-    let event_type = params
-        .event_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_uppercase);
+) -> ApiResult<Json<AuditEventPageDto>> {
+    let limit = params.limit.unwrap_or(50).clamp(1, 500);
+    let offset = params.offset.unwrap_or(0).max(0);
+    let f = normalize_filters(&params);
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM guac_ui_audit_events
+        WHERE ($1::text IS NULL OR event_type = $1)
+          AND ($2::text IS NULL OR LOWER(actor) = $2)
+          AND ($3::timestamptz IS NULL OR created_at >= $3)
+          AND ($4::timestamptz IS NULL OR created_at <= $4)
+          AND (
+            $5::text IS NULL
+            OR LOWER(actor) LIKE $5
+            OR LOWER(actor_ip) LIKE $5
+            OR LOWER(target_name) LIKE $5
+            OR LOWER(reason) LIKE $5
+            OR LOWER(event_type) LIKE $5
+            OR LOWER(detail::text) LIKE $5
+          )
+        "#,
+    )
+    .bind(&f.event_type)
+    .bind(&f.actor)
+    .bind(f.from_ts)
+    .bind(f.to_ts)
+    .bind(&f.search)
+    .fetch_one(&state.db)
+    .await?;
 
     let rows: Vec<AuditRow> = sqlx::query_as(
         r#"
-        SELECT id, event_type, actor, target_type, target_name, reason, detail, created_at
+        SELECT seq, id, event_type, actor, actor_ip, target_type, target_name,
+               reason, detail, created_at, prev_hash, event_hash
         FROM guac_ui_audit_events
         WHERE ($1::text IS NULL OR event_type = $1)
+          AND ($2::text IS NULL OR LOWER(actor) = $2)
+          AND ($3::timestamptz IS NULL OR created_at >= $3)
+          AND ($4::timestamptz IS NULL OR created_at <= $4)
           AND (
-            $2::text IS NULL
-            OR LOWER(actor) LIKE $2
-            OR LOWER(target_name) LIKE $2
-            OR LOWER(reason) LIKE $2
-            OR LOWER(event_type) LIKE $2
+            $5::text IS NULL
+            OR LOWER(actor) LIKE $5
+            OR LOWER(actor_ip) LIKE $5
+            OR LOWER(target_name) LIKE $5
+            OR LOWER(reason) LIKE $5
+            OR LOWER(event_type) LIKE $5
+            OR LOWER(detail::text) LIKE $5
           )
-        ORDER BY created_at DESC
-        LIMIT $3
+        ORDER BY seq DESC
+        LIMIT $6 OFFSET $7
         "#,
     )
-    .bind(event_type)
-    .bind(search)
+    .bind(&f.event_type)
+    .bind(&f.actor)
+    .bind(f.from_ts)
+    .bind(f.to_ts)
+    .bind(&f.search)
     .bind(limit)
+    .bind(offset)
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    Ok(Json(AuditEventPageDto {
+        items: rows.into_iter().map(Into::into).collect(),
+        total,
+        limit,
+        offset,
+    }))
 }
 
-/// POST /custom-api/audit/session-access (authenticated user logs access reason / ticket before connecting)
+/// POST /custom-api/audit/session-access
+/// Records pre-session justification and mints a short-lived server-enforced tunnel grant.
 pub async fn log_session_access(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AuthUser(user): AuthUser,
     Json(payload): Json<SessionAccessLogRequest>,
-) -> ApiResult<(StatusCode, Json<AuditEventDto>)> {
+) -> ApiResult<(StatusCode, Json<SessionAccessGrantResponse>)> {
     payload.validate()?;
 
-    let id = format!("aud-{}", Uuid::new_v4());
+    let raw_token = extract_token_header(&headers)?;
+    let token_hash = hash_token(raw_token);
+    let actor_ip = extract_client_ip(&headers);
+
+    let event_id = format!("aud-{}", Uuid::new_v4());
+    let grant_id = format!("grt-{}", Uuid::new_v4());
+    let expires_at = Utc::now() + ChronoDuration::seconds(120);
+
     let detail = json!({
         "protocol": payload.protocol,
         "ticketId": payload.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        "dataSource": user.data_source,
+        "dataSource": payload.data_source.trim(),
+        "targetType": payload.target_type,
+        "targetId": payload.target_id.trim(),
+        "grantId": grant_id,
     });
+
+    let mut tx = state.db.begin().await?;
 
     let row: AuditRow = sqlx::query_as(
         r#"
         INSERT INTO guac_ui_audit_events (
-            id, event_type, actor, target_type, target_name, reason, detail
+            id, event_type, actor, actor_ip, target_type, target_name, reason, detail
         )
-        VALUES ($1, 'SESSION_ACCESS', $2, 'connection', $3, $4, $5)
-        RETURNING id, event_type, actor, target_type, target_name, reason, detail, created_at
+        VALUES ($1, 'SESSION_ACCESS', $2, $3, 'connection', $4, $5, $6)
+        RETURNING seq, id, event_type, actor, actor_ip, target_type, target_name,
+                  reason, detail, created_at, prev_hash, event_hash
         "#,
     )
-    .bind(&id)
+    .bind(&event_id)
     .bind(&user.username)
+    .bind(&actor_ip)
     .bind(payload.connection_name.trim())
     .bind(payload.reason.trim())
     .bind(detail)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
-    tracing::info!(
-        user = %user.username,
-        connection = %row.target_name,
-        "Recorded session access justification"
-    );
-    Ok((StatusCode::CREATED, Json(row.into())))
-}
-
-/// POST /custom-api/audit/events (admin logs governance actions such as force-terminating a session)
-pub async fn create_admin_audit_event(
-    State(state): State<AppState>,
-    AdminUser(user): AdminUser,
-    Json(payload): Json<CreateAuditEventRequest>,
-) -> ApiResult<(StatusCode, Json<AuditEventDto>)> {
-    payload.validate()?;
-
-    let id = format!("aud-{}", Uuid::new_v4());
-    let row: AuditRow = sqlx::query_as(
+    sqlx::query(
         r#"
-        INSERT INTO guac_ui_audit_events (
-            id, event_type, actor, target_type, target_name, reason, detail
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, event_type, actor, target_type, target_name, reason, detail, created_at
+        DELETE FROM guac_ui_access_grants
+        WHERE expires_at < NOW() - INTERVAL '10 minutes'
         "#,
     )
-    .bind(&id)
-    .bind(payload.event_type.trim().to_uppercase())
-    .bind(&user.username)
-    .bind(payload.target_type.trim())
-    .bind(payload.target_name.trim())
-    .bind(payload.reason.trim())
-    .bind(payload.detail.unwrap_or_else(|| json!({})))
-    .fetch_one(&state.db)
+    .execute(&mut *tx)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(row.into())))
+    sqlx::query(
+        r#"
+        INSERT INTO guac_ui_access_grants (
+            grant_id, username, token_hash, data_source, target_type, target_id,
+            audit_event_id, use_count, max_uses, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 3, $8)
+        "#,
+    )
+    .bind(&grant_id)
+    .bind(&user.username)
+    .bind(&token_hash)
+    .bind(payload.data_source.trim())
+    .bind(&payload.target_type)
+    .bind(payload.target_id.trim())
+    .bind(&event_id)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let dto: AuditEventDto = row.into();
+    emit_structured_and_siem(state.http.clone(), state.config.clone(), dto.clone());
+
+    Ok((
+        StatusCode::CREATED,
+        Json(SessionAccessGrantResponse {
+            event: dto,
+            grant_token: grant_id,
+            expires_at: expires_at.timestamp_millis(),
+        }),
+    ))
+}
+
+pub fn compute_canonical_sha256(row: &VerifyAuditRow) -> String {
+    let canonical = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        row.seq,
+        row.id,
+        row.event_type,
+        row.actor,
+        row.actor_ip,
+        row.target_type,
+        row.target_name,
+        row.reason,
+        row.detail_text,
+        row.created_ms,
+        row.prev_hash
+    );
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
+    let mut last_seq: Option<i64> = None;
+    let mut last_hash: Option<String> = None;
+
+    for (idx, row) in rows.iter().enumerate() {
+        if idx == 0 {
+            if row.seq == 1 && row.prev_hash != "GENESIS" {
+                return AuditVerifyResponse {
+                    valid: false,
+                    checked_count: idx + 1,
+                    head_hash: last_hash,
+                    broken_at_seq: Some(row.seq),
+                    broken_event_id: Some(row.id.clone()),
+                };
+            }
+        } else if let (Some(p_seq), Some(p_hash)) = (last_seq, last_hash.as_ref()) {
+            if row.seq != p_seq + 1 || &row.prev_hash != p_hash {
+                return AuditVerifyResponse {
+                    valid: false,
+                    checked_count: idx + 1,
+                    head_hash: last_hash,
+                    broken_at_seq: Some(row.seq),
+                    broken_event_id: Some(row.id.clone()),
+                };
+            }
+        }
+
+        let expected = compute_canonical_sha256(row);
+        if row.event_hash != expected {
+            return AuditVerifyResponse {
+                valid: false,
+                checked_count: idx + 1,
+                head_hash: last_hash,
+                broken_at_seq: Some(row.seq),
+                broken_event_id: Some(row.id.clone()),
+            };
+        }
+
+        last_seq = Some(row.seq);
+        last_hash = Some(row.event_hash.clone());
+    }
+
+    AuditVerifyResponse {
+        valid: true,
+        checked_count: rows.len(),
+        head_hash: last_hash,
+        broken_at_seq: None,
+        broken_event_id: None,
+    }
+}
+
+/// GET /custom-api/audit/verify (admin only)
+pub async fn verify_audit_chain(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+) -> ApiResult<Json<AuditVerifyResponse>> {
+    let rows: Vec<VerifyAuditRow> = sqlx::query_as(
+        r#"
+        SELECT seq, id, event_type, actor, actor_ip, target_type, target_name, reason,
+               detail::text AS detail_text,
+               ((EXTRACT(EPOCH FROM created_at) * 1000)::bigint) AS created_ms,
+               prev_hash, event_hash
+        FROM guac_ui_audit_events
+        ORDER BY seq ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(verify_chain_rows(&rows)))
+}
+
+/// Neutralize spreadsheet formula injection (=, +, -, @, TAB, CR) and apply RFC 4180 CSV quoting.
+pub fn escape_csv_cell(value: &str) -> String {
+    let neutralized = if value
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
+    {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+
+    if neutralized.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
+}
+
+/// GET /custom-api/audit/export.csv (admin only, full filtered CSV with formula-injection protection)
+pub async fn export_audit_csv(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    Query(params): Query<AuditQueryParams>,
+) -> ApiResult<impl IntoResponse> {
+    let f = normalize_filters(&params);
+
+    let rows: Vec<AuditRow> = sqlx::query_as(
+        r#"
+        SELECT seq, id, event_type, actor, actor_ip, target_type, target_name,
+               reason, detail, created_at, prev_hash, event_hash
+        FROM guac_ui_audit_events
+        WHERE ($1::text IS NULL OR event_type = $1)
+          AND ($2::text IS NULL OR LOWER(actor) = $2)
+          AND ($3::timestamptz IS NULL OR created_at >= $3)
+          AND ($4::timestamptz IS NULL OR created_at <= $4)
+          AND (
+            $5::text IS NULL
+            OR LOWER(actor) LIKE $5
+            OR LOWER(actor_ip) LIKE $5
+            OR LOWER(target_name) LIKE $5
+            OR LOWER(reason) LIKE $5
+            OR LOWER(event_type) LIKE $5
+            OR LOWER(detail::text) LIKE $5
+          )
+        ORDER BY seq DESC
+        LIMIT 10000
+        "#,
+    )
+    .bind(&f.event_type)
+    .bind(&f.actor)
+    .bind(f.from_ts)
+    .bind(f.to_ts)
+    .bind(&f.search)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut out = String::from(
+        "Seq,Timestamp,Event Type,Actor,Actor IP,Target Type,Target Name,Ticket ID,Reason,SHA256 Hash\n",
+    );
+    for r in rows {
+        let ticket = r
+            .detail
+            .get("ticketId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let line = [
+            escape_csv_cell(&r.seq.to_string()),
+            escape_csv_cell(&r.created_at.to_rfc3339()),
+            escape_csv_cell(&r.event_type),
+            escape_csv_cell(&r.actor),
+            escape_csv_cell(&r.actor_ip),
+            escape_csv_cell(&r.target_type),
+            escape_csv_cell(&r.target_name),
+            escape_csv_cell(ticket),
+            escape_csv_cell(&r.reason),
+            escape_csv_cell(&r.event_hash),
+        ]
+        .join(",");
+        out.push_str(&line);
+        out.push('\n');
+    }
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"bastion-audit-log.csv\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        out,
+    ))
+}
+
+/// Spawn periodic retention pruning respecting the >= 90-day compliance floor.
+pub fn spawn_audit_retention_task(state: AppState) {
+    let retention_days = state.config.audit_retention_days.max(90) as i32;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+        loop {
+            interval.tick().await;
+            if let Ok(mut tx) = state.db.begin().await {
+                let _ = sqlx::query("SELECT set_config('guac.audit_retention_prune', '1', true)")
+                    .execute(&mut *tx)
+                    .await;
+                let res = sqlx::query(
+                    "DELETE FROM guac_ui_audit_events WHERE created_at < NOW() - make_interval(days => $1)",
+                )
+                .bind(retention_days)
+                .execute(&mut *tx)
+                .await;
+                if let Ok(done) = res {
+                    let _ = tx.commit().await;
+                    if done.rows_affected() > 0 {
+                        tracing::info!(
+                            pruned = done.rows_affected(),
+                            retention_days,
+                            "Pruned expired audit events beyond retention window"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_row(seq: i64, actor: &str, prev_hash: &str) -> VerifyAuditRow {
+        let mut row = VerifyAuditRow {
+            seq,
+            id: format!("aud-{seq}"),
+            event_type: "SESSION_ACCESS".into(),
+            actor: actor.into(),
+            actor_ip: "10.0.0.5".into(),
+            target_type: "connection".into(),
+            target_name: "prod-ssh".into(),
+            reason: "INC-101".into(),
+            detail_text: "{\"protocol\":\"ssh\"}".into(),
+            created_ms: 1_797_434_889_000 + seq * 1000,
+            prev_hash: prev_hash.into(),
+            event_hash: String::new(),
+        };
+        row.event_hash = compute_canonical_sha256(&row);
+        row
+    }
+
+    #[test]
+    fn verifies_valid_and_detects_tampered_chain() {
+        let r1 = make_row(1, "alice", "GENESIS");
+        let r2 = make_row(2, "bob", &r1.event_hash);
+        let ok = verify_chain_rows(&[r1.clone(), r2.clone()]);
+        assert!(ok.valid);
+        assert_eq!(ok.checked_count, 2);
+        assert_eq!(ok.head_hash.as_deref(), Some(r2.event_hash.as_str()));
+
+        // Tamper actor on r1 without updating hash -> must fail at seq 1
+        let mut tampered = r1.clone();
+        tampered.actor = "mallory".into();
+        let bad = verify_chain_rows(&[tampered, r2.clone()]);
+        assert!(!bad.valid);
+        assert_eq!(bad.broken_at_seq, Some(1));
+
+        // Sequence gap -> must fail at seq 3
+        let r3 = make_row(3, "carol", &r1.event_hash);
+        let gap = verify_chain_rows(&[r1, r3]);
+        assert!(!gap.valid);
+        assert_eq!(gap.broken_at_seq, Some(3));
+    }
+
+    #[test]
+    fn escapes_csv_formula_injection() {
+        assert_eq!(escape_csv_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(escape_csv_cell("  +1+1"), "'  +1+1");
+        assert_eq!(escape_csv_cell("-2+3"), "'-2+3");
+        assert_eq!(escape_csv_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+        assert_eq!(escape_csv_cell("normal, \"quoted\""), "\"normal, \"\"quoted\"\"\"");
+    }
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { postSessionAccessAudit } from '../api/customApi'
+import { postSessionAccessAudit, postSessionKeepalive } from '../api/customApi'
 import { getAllConnectionTrees, getConnection, getConnectionGroup } from '../api/endpoints'
 import type { Connection, ConnectionGroup } from '../api/types'
 import { useAuth, useSession } from '../auth/useAuth'
@@ -52,7 +52,11 @@ import {
   type OskLayoutId,
 } from '../lib/preferences'
 import { recordRecent } from '../lib/recentConnections'
-import { useSecurityPolicy } from '../lib/securityPolicy'
+import {
+  syncSecurityPolicyFromServer,
+  useSecurityPolicy,
+  useSecurityPolicyMeta,
+} from '../lib/securityPolicy'
 
 type DrawerTab = 'session' | 'clipboard' | 'input' | 'files'
 
@@ -80,9 +84,16 @@ export function ClientPage() {
   const { logout } = useAuth()
   const session = useSession()
   const securityPolicy = useSecurityPolicy()
+  const policyMeta = useSecurityPolicyMeta()
   const [approvedReasons, setApprovedReasons] = useState<
-    Record<string, { ticketId?: string; reason: string }>
+    Record<string, { ticketId?: string; reason: string; grantToken: string; expiresAt: number }>
   >({})
+
+  useEffect(() => {
+    if (policyMeta.status === 'idle') {
+      void syncSecurityPolicyFromServer()
+    }
+  }, [policyMeta.status])
 
   // Support multi-connection tiling via "."-separated encoded IDs (matching official Guacamole).
   const rawSegments = useMemo(() => rawId.split('.').filter(Boolean), [rawId])
@@ -142,16 +153,65 @@ export function ClientPage() {
     )
   }
 
+  if (policyMeta.status === 'idle' || policyMeta.status === 'loading') {
+    return (
+      <div className="min-h-full flex items-center justify-center bg-ink-950 p-6">
+        <div className="surface-float max-w-md w-full p-7 text-center ring-1 ring-white/10 space-y-3">
+          <div className="mx-auto h-8 w-8 rounded-full border-2 border-avocado-500/30 border-t-avocado-400 animate-spin" />
+          <h1 className="text-base font-semibold text-ink-50">Verifying security policy…</h1>
+          <p className="text-xs text-ink-400">
+            Confirming organization session controls with the bastion gateway before connecting.
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  if (policyMeta.status === 'error') {
+    return (
+      <div className="min-h-full flex items-center justify-center bg-ink-950 p-6">
+        <div className="surface-float max-w-md w-full p-7 text-center ring-1 ring-danger-500/30 space-y-4">
+          <AlertTriangleIcon className="mx-auto w-8 h-8 text-danger-400" />
+          <div>
+            <h1 className="text-base font-semibold text-ink-50">Unable to Verify Security Policy</h1>
+            <p className="mt-1.5 text-xs text-ink-300 leading-relaxed">
+              Sessions cannot be opened until organization security controls are verified with the gateway.
+            </p>
+            {policyMeta.errorMessage && (
+              <p className="mt-2 font-mono text-[0.6875rem] text-danger-400">
+                {policyMeta.errorMessage}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void syncSecurityPolicyFromServer()}
+              className="inline-flex items-center gap-2 rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400"
+            >
+              <RefreshIcon className="w-3.5 h-3.5" />
+              Retry Verification
+            </button>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 rounded-xl bg-ink-800 px-4 py-2 text-xs font-medium text-ink-100 ring-1 ring-white/10 hover:bg-ink-700"
+            >
+              <ArrowLeftIcon className="w-3.5 h-3.5" />
+              Back to Connections
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   const tiled = identifiers.length > 1
   const gridCols = identifiers.length === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
 
   return (
     <div className={clsx('h-full w-full bg-ink-950 grid gap-px', gridCols)}>
       {identifiers.map(({ raw, id }) => {
-        const needsReason =
-          securityPolicy.requireAccessReason &&
-          id.type !== ClientTypes.ACTIVE_CONNECTION &&
-          !approvedReasons[raw]
+        const needsReason = securityPolicy.requireAccessReason && !approvedReasons[raw]
 
         if (needsReason) {
           return (
@@ -176,6 +236,13 @@ export function ClientPage() {
             username={session.username}
             availableDataSources={session.availableDataSources}
             accessJustification={approvedReasons[raw]}
+            onRequireNewJustification={() =>
+              setApprovedReasons((prev) => {
+                const next = { ...prev }
+                delete next[raw]
+                return next
+              })
+            }
             tiled={tiled}
             isFocused={raw === activeRaw}
             onFocus={() => setFocusedRaw(raw)}
@@ -198,12 +265,13 @@ function AccessReasonGate({
 }: {
   identifier: ClientIdentifier
   username: string
-  onApprove: (entry: { ticketId?: string; reason: string }) => void
+  onApprove: (entry: { ticketId?: string; reason: string; grantToken: string; expiresAt: number }) => void
   onCancel: () => void
 }) {
   const [ticketId, setTicketId] = useState('')
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const metaQuery = useQuery({
     queryKey: ['client-meta', identifier.dataSource, identifier.type, identifier.id],
@@ -228,17 +296,29 @@ function AccessReasonGate({
     e.preventDefault()
     if (!reason.trim()) return
     setSubmitting(true)
+    setSubmitError(null)
     try {
-      await postSessionAccessAudit({
+      const grant = await postSessionAccessAudit({
+        dataSource: identifier.dataSource,
+        targetType: identifier.type,
+        targetId: identifier.id,
         connectionName: targetName,
         protocol: metaQuery.data?.protocol,
         ticketId: ticketId.trim() || undefined,
         reason: reason.trim(),
-      }).catch(() => {})
+      })
       onApprove({
         ticketId: ticketId.trim() || undefined,
         reason: reason.trim(),
+        grantToken: grant.grantToken,
+        expiresAt: grant.expiresAt,
       })
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to record access justification in the audit log. Connection blocked.',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -254,7 +334,7 @@ function AccessReasonGate({
           <div className="min-w-0">
             <h1 className="text-base font-semibold text-ink-50">Access Justification Required</h1>
             <p className="mt-0.5 text-xs text-ink-400">
-              Connecting as <span className="font-mono text-ink-200">{username}</span> to{' '}
+              Connecting as <span className="font-mono text-ink-200">{username || 'Shared Guest'}</span> to{' '}
               <span className="font-medium text-ink-100">{targetName}</span>
             </p>
           </div>
@@ -294,8 +374,18 @@ function AccessReasonGate({
           </div>
 
           <p className="text-[0.6875rem] text-ink-500 leading-relaxed">
-            This justification will be recorded in the organization audit log alongside your session video recording.
+            This justification is verified server-side and recorded in the organization audit log alongside your session video recording.
           </p>
+
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg bg-danger-900/70 px-3 py-2 text-xs text-danger-400 ring-1 ring-danger-500/30"
+            >
+              <AlertTriangleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
@@ -326,6 +416,7 @@ function ClientTile({
   username,
   availableDataSources,
   accessJustification,
+  onRequireNewJustification,
   tiled,
   isFocused,
   onFocus,
@@ -339,7 +430,8 @@ function ClientTile({
   token: string
   username: string
   availableDataSources: string[]
-  accessJustification?: { ticketId?: string; reason: string }
+  accessJustification?: { ticketId?: string; reason: string; grantToken: string; expiresAt: number }
+  onRequireNewJustification: () => void
   tiled: boolean
   isFocused: boolean
   onFocus: () => void
@@ -368,6 +460,7 @@ function ClientTile({
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [idleWarningSec, setIdleWarningSec] = useState<number | null>(null)
   const [idleDisconnected, setIdleDisconnected] = useState(false)
+  const [watermarkTampered, setWatermarkTampered] = useState(false)
   const lastActivityRef = useRef(0)
 
   // Share link state
@@ -416,7 +509,7 @@ function ClientTile({
 
   // Record in local recent connections whenever metadata resolves.
   useEffect(() => {
-    if (identifier.type === ClientTypes.ACTIVE_CONNECTION) return
+    if (!username || identifier.type === ClientTypes.ACTIVE_CONNECTION) return
     if (!metaQuery.data?.name) return
     recordRecent(username, {
       identifier,
@@ -427,7 +520,7 @@ function ClientTile({
 
   const handleThumbnail = useCallback(
     (thumbnail: string) => {
-      if (identifier.type === ClientTypes.ACTIVE_CONNECTION) return
+      if (!username || identifier.type === ClientTypes.ACTIVE_CONNECTION) return
       recordRecent(username, {
         identifier,
         name: metaQuery.data?.name || remoteTitle || 'Remote session',
@@ -445,6 +538,7 @@ function ClientTile({
   const guac = useGuacamoleClient({
     identifier,
     token,
+    accessGrant: accessJustification?.grantToken,
     displayHostRef,
     viewportRef,
     inputPaused: drawerOpen || !isFocused,
@@ -455,6 +549,14 @@ function ClientTile({
     onRemoteTitle: setRemoteTitle,
   })
 
+  const { disconnect: guacDisconnect } = guac
+  const isIdleClosed = idleDisconnected || guac.error?.code === 0x020a
+
+  const handleWatermarkTamper = useCallback(() => {
+    setWatermarkTampered(true)
+    guacDisconnect()
+  }, [guacDisconnect])
+
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
     document.addEventListener('fullscreenchange', onFs)
@@ -464,6 +566,7 @@ function ClientTile({
   const resetIdleActivity = useCallback(() => {
     lastActivityRef.current = Date.now()
     setIdleWarningSec(null)
+    void postSessionKeepalive().catch(() => {})
   }, [])
 
   // Session elapsed clock + Enterprise Idle Session Timeout enforcement.
@@ -555,6 +658,25 @@ function ClientTile({
     }
   }
 
+  const handleReconnect = () => {
+    setDrawerOpen(false)
+    const wasIdleOrTampered = isIdleClosed || watermarkTampered
+    setIdleDisconnected(false)
+    setWatermarkTampered(false)
+    setConnectedAt(null)
+    const grantExpired =
+      !accessJustification?.expiresAt || Date.now() >= accessJustification.expiresAt - 5_000
+    if (
+      securityPolicy.requireAccessReason &&
+      (wasIdleOrTampered || guac.error?.code === 0x0303 || grantExpired)
+    ) {
+      onRequireNewJustification()
+      return
+    }
+    if (metaQuery.isError) void metaQuery.refetch()
+    guac.reconnect()
+  }
+
   const activeUploads = guac.uploads.filter((u) => u.state === 'uploading').length
   const showOverlay = guac.phase !== 'connected'
   const editableArgEntries = Object.entries(guac.editableArgs)
@@ -591,6 +713,7 @@ function ClientTile({
         connectionName={displayName}
         protocol={protocol}
         guard
+        onTamperDetected={handleWatermarkTamper}
       />
 
       {/* Unobtrusive top floating control pill */}
@@ -1057,12 +1180,7 @@ function ClientTile({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setDrawerOpen(false)
-                          setIdleDisconnected(false)
-                          setConnectedAt(null)
-                          guac.reconnect()
-                        }}
+                        onClick={handleReconnect}
                         className="flex items-center justify-center gap-2 rounded-lg bg-ink-850 px-3 py-2 text-xs font-medium text-ink-100 border hairline hover:bg-ink-800"
                       >
                         <RefreshIcon className="w-4 h-4 text-ink-400" />
@@ -1417,16 +1535,20 @@ function ClientTile({
                   {guac.error ? <AlertTriangleIcon className="w-5 h-5" /> : <PowerIcon className="w-5 h-5" />}
                 </div>
                 <h1 className="text-base font-semibold text-ink-50">
-                  {idleDisconnected
-                    ? 'Session closed due to inactivity'
-                    : guac.error
-                      ? 'Connection error'
-                      : 'Disconnected'}
+                  {watermarkTampered
+                    ? 'Session closed: security watermark tampered'
+                    : isIdleClosed
+                      ? 'Session closed due to inactivity'
+                      : guac.error
+                        ? 'Connection error'
+                        : 'Disconnected'}
                 </h1>
                 <p className="mt-2 text-sm text-ink-300 leading-relaxed">
-                  {idleDisconnected
-                    ? `Disconnected from ${displayName} after ${securityPolicy.idleTimeoutMinutes} minutes of inactivity per organization security policy.`
-                    : (guac.error?.message ?? `You have been disconnected from ${displayName}.`)}
+                  {watermarkTampered
+                    ? 'The organization session watermark was hidden or modified. Reconnect to restore a compliant session.'
+                    : isIdleClosed
+                      ? `Disconnected from ${displayName} after ${securityPolicy.idleTimeoutMinutes} minutes of inactivity per organization security policy.`
+                      : (guac.error?.message ?? `You have been disconnected from ${displayName}.`)}
                 </p>
                 {guac.error?.code != null && (
                   <p className="mt-2 font-mono text-xs text-ink-500">
@@ -1442,12 +1564,7 @@ function ClientTile({
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (metaQuery.isError) void metaQuery.refetch()
-                      setIdleDisconnected(false)
-                      setConnectedAt(null)
-                      guac.reconnect()
-                    }}
+                    onClick={handleReconnect}
                     className="inline-flex items-center gap-2 rounded-xl bg-avocado-500 px-4 py-2 text-xs font-semibold text-ink-950 hover:bg-avocado-400 transition-colors"
                   >
                     <RefreshIcon className="w-3.5 h-3.5" />

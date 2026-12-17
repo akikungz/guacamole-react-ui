@@ -1,9 +1,9 @@
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::HeaderMap};
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 
 use crate::{
-    auth::AdminUser,
+    auth::{AdminUser, extract_client_ip},
     error::ApiResult,
     models::{BrandingResponse, UpdateBrandingRequest},
     routes::audit::record_audit_event,
@@ -76,6 +76,7 @@ pub async fn get_branding(State(state): State<AppState>) -> ApiResult<Json<Brand
 /// PUT /custom-api/branding (admin only)
 pub async fn update_branding(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AdminUser(user): AdminUser,
     Json(payload): Json<UpdateBrandingRequest>,
 ) -> ApiResult<Json<BrandingResponse>> {
@@ -115,10 +116,12 @@ pub async fn update_branding(
     .fetch_one(&state.db)
     .await?;
 
+    let actor_ip = extract_client_ip(&headers);
     record_audit_event(
-        &state.db,
+        &state,
         "BRANDING_UPDATED",
         &user.username,
+        &actor_ip,
         "branding",
         &row.app_name,
         "Updated organization branding & theme",
@@ -133,6 +136,7 @@ pub async fn update_branding(
 /// DELETE /custom-api/branding (admin only — resets row to default Guacamole theme)
 pub async fn reset_branding(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AdminUser(user): AdminUser,
 ) -> ApiResult<Json<BrandingResponse>> {
     let row: BrandingRow = sqlx::query_as(
@@ -158,10 +162,12 @@ pub async fn reset_branding(
     .fetch_one(&state.db)
     .await?;
 
+    let actor_ip = extract_client_ip(&headers);
     record_audit_event(
-        &state.db,
+        &state,
         "BRANDING_RESET",
         &user.username,
+        &actor_ip,
         "branding",
         &row.app_name,
         "Reset organization branding to defaults",

@@ -221,9 +221,20 @@ export function getActiveConnections(
   return request<Record<string, ActiveConnection>>(`${ds(dataSource)}/activeConnections`)
 }
 
-export function killActiveConnections(dataSource: string, identifiers: string[]): Promise<void> {
+export function killActiveConnections(
+  dataSource: string,
+  identifiers: string[],
+  reason?: string,
+): Promise<void> {
+  const trimmed = reason?.trim()
   return request<void>(`${ds(dataSource)}/activeConnections`, {
     method: 'PATCH',
+    headers: trimmed
+      ? {
+          'X-Audit-Reason': encodeURIComponent(trimmed),
+          'X-Audit-Reason-Encoding': 'uri',
+        }
+      : undefined,
     json: identifiers.map((id) => ({ op: 'remove', path: `/${id}` })),
   })
 }

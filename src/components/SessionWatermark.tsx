@@ -19,6 +19,8 @@ interface SessionWatermarkProps {
   subtextOverride?: string
   /** Enable MutationObserver anti-tamper self-healing on live sessions. */
   guard?: boolean
+  /** Callback fired if watermark remains hidden/removed across consecutive tamper checks. */
+  onTamperDetected?: () => void
   className?: string
 }
 
@@ -84,6 +86,7 @@ export function SessionWatermark({
   policyOverride,
   subtextOverride,
   guard = false,
+  onTamperDetected,
   className,
 }: SessionWatermarkProps) {
   const orgPolicy = useSecurityPolicy()
@@ -94,6 +97,12 @@ export function SessionWatermark({
   const [integrityKey, setIntegrityKey] = useState(0)
   const hostRef = useRef<HTMLDivElement>(null)
   const layerRef = useRef<HTMLDivElement>(null)
+  const strikesRef = useRef(0)
+  const onTamperDetectedRef = useRef(onTamperDetected)
+
+  useEffect(() => {
+    onTamperDetectedRef.current = onTamperDetected
+  }, [onTamperDetected])
 
   const needsLiveClock =
     policy.watermarkEnabled &&
@@ -174,7 +183,36 @@ export function SessionWatermark({
     parentObserver.observe(host, { childList: true })
     attrObserver.observe(layer, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] })
 
+    const verifyInterval = window.setInterval(() => {
+      const rect = layer.getBoundingClientRect()
+      const style = window.getComputedStyle(layer)
+      const hostStyle = window.getComputedStyle(host)
+      const hidden =
+        !host.isConnected ||
+        !layer.isConnected ||
+        hostStyle.display === 'none' ||
+        hostStyle.visibility === 'hidden' ||
+        Number(hostStyle.opacity) < 0.5 ||
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        Number(style.opacity) < 0.5 ||
+        rect.width < 10 ||
+        rect.height < 10 ||
+        layer.style.backgroundImage !== expectedBg
+
+      if (hidden) {
+        strikesRef.current += 1
+        restore()
+        if (strikesRef.current >= 2) {
+          onTamperDetectedRef.current?.()
+        }
+      } else {
+        strikesRef.current = 0
+      }
+    }, 2000)
+
     return () => {
+      window.clearInterval(verifyInterval)
       parentObserver.disconnect()
       attrObserver.disconnect()
     }

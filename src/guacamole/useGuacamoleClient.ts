@@ -8,6 +8,7 @@ import {
 import type { SharingProfile } from '../api/types'
 import { httpTunnelUrl, RECONNECT_COUNTDOWN_SECONDS, websocketTunnelUrl } from '../config'
 import type { ClientIdentifier } from '../lib/clientIdentifier'
+import { installGuacamoleCanvasPatch } from './canvasPatch'
 import { buildConnectString } from './capabilities'
 import {
   downloadGuacamoleStream,
@@ -42,6 +43,8 @@ export interface ClientErrorInfo {
 export interface UseGuacamoleClientOptions {
   identifier: ClientIdentifier
   token: string
+  /** Optional server-issued access justification grant token. */
+  accessGrant?: string
   /** Element into which Guacamole's display DOM node is mounted. */
   displayHostRef: React.RefObject<HTMLDivElement | null>
   /** Outer viewport container used for sizing and fit-to-screen calculations. */
@@ -107,6 +110,7 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
   const {
     identifier,
     token,
+    accessGrant,
     displayHostRef,
     viewportRef,
     inputPaused,
@@ -149,6 +153,11 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
   const onRemoteTitleRef = useRef(onRemoteTitle)
   const lastThumbRef = useRef(0)
   const lastRemoteClipboardRef = useRef<string | null>(null)
+  const accessGrantRef = useRef(accessGrant)
+
+  useEffect(() => {
+    accessGrantRef.current = accessGrant
+  }, [accessGrant])
 
   useEffect(() => {
     inputPausedRef.current = inputPaused
@@ -231,14 +240,34 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
 
   // Main connection lifecycle effect.
   useEffect(() => {
+    installGuacamoleCanvasPatch()
     const host = displayHostRef.current
     const viewport = viewportRef.current
     if (!host || !viewport) return
 
     let disposed = false
+    let isClientConnected = false
     let localCursor = false
     let fsCounter = 0
     const userConnections = new Map<string, Set<string>>()
+
+    const initialDpr = window.devicePixelRatio || 1
+    const initialCssW = viewport.clientWidth || window.innerWidth
+    const initialCssH = viewport.clientHeight || window.innerHeight
+    let lastSentWidth = Math.max(1, Math.floor(initialCssW * initialDpr))
+    let lastSentHeight = Math.max(1, Math.floor(initialCssH * initialDpr))
+
+    const sendViewportSizeIfChanged = () => {
+      if (disposed || !isClientConnected || !viewportRef.current) return
+      const dpr = window.devicePixelRatio || 1
+      const w = Math.floor(viewportRef.current.clientWidth * dpr)
+      const h = Math.floor(viewportRef.current.clientHeight * dpr)
+      if (w > 0 && h > 0 && (w !== lastSentWidth || h !== lastSentHeight)) {
+        lastSentWidth = w
+        lastSentHeight = h
+        client.sendSize(w, h)
+      }
+    }
 
     setPhase('connecting')
     setUnstable(false)
@@ -338,19 +367,24 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
       if (disposed) return
       switch (state) {
         case Guacamole.Client.State.CONNECTING:
+          isClientConnected = false
           setPhase('connecting')
           break
         case Guacamole.Client.State.WAITING:
+          isClientConnected = false
           setPhase('waiting')
           break
         case Guacamole.Client.State.CONNECTED:
+          isClientConnected = true
           setPhase('connected')
           setError(null)
           setReconnectIn(null)
+          sendViewportSizeIfChanged()
           syncBrowserClipboardToRemote()
           requestAudioStream()
           break
         case Guacamole.Client.State.DISCONNECTED: {
+          isClientConnected = false
           const thumb = captureThumbnail(display)
           if (thumb) onThumbnailRef.current?.(thumb)
           setPhase((prev) =>
@@ -553,17 +587,13 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('focus', onWindowFocus)
 
-    // --- Resize observer: fit display + sendSize to remote (debounced) ---
+    // --- Resize observer: fit display + sendSize to remote (debounced, post-CONNECTED) ---
     let resizeTimer: number | null = null
     const resizeObserver = new ResizeObserver(() => {
       applyScale()
       if (resizeTimer) window.clearTimeout(resizeTimer)
       resizeTimer = window.setTimeout(() => {
-        if (disposed || !viewportRef.current) return
-        const dpr = window.devicePixelRatio || 1
-        const w = Math.floor(viewportRef.current.clientWidth * dpr)
-        const h = Math.floor(viewportRef.current.clientHeight * dpr)
-        if (w > 0 && h > 0) client.sendSize(w, h)
+        sendViewportSizeIfChanged()
       }, 220)
     })
     resizeObserver.observe(viewport)
@@ -574,8 +604,9 @@ export function useGuacamoleClient(options: UseGuacamoleClientOptions) {
       dataSource: identifier.dataSource,
       id: identifier.id,
       type: identifier.type,
-      width: viewport.clientWidth || window.innerWidth,
-      height: viewport.clientHeight || window.innerHeight,
+      width: initialCssW,
+      height: initialCssH,
+      accessGrant: accessGrantRef.current,
     }).then((connectString) => {
       if (disposed) return
       client.connect(connectString)
