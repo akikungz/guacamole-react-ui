@@ -126,26 +126,6 @@ export function RecordingPlayerPage() {
     else rec.play()
   }
 
-  const runSeek = useCallback((targetMs: number) => {
-    const rec = recordingRef.current
-    if (!rec) return
-    seekingRef.current = true
-    rec.seek(targetMs, () => {
-      if (recordingRef.current !== rec) {
-        seekingRef.current = false
-        queuedSeekRef.current = null
-        return
-      }
-      const next = queuedSeekRef.current
-      if (next !== null) {
-        queuedSeekRef.current = null
-        runSeek(next)
-      } else {
-        seekingRef.current = false
-      }
-    })
-  }, [])
-
   const handleSeek = (millis: number) => {
     const rec = recordingRef.current
     if (!rec) return
@@ -154,7 +134,29 @@ export function RecordingPlayerPage() {
       queuedSeekRef.current = millis
       return
     }
-    runSeek(millis)
+    const step = (targetMs: number) => {
+      if (recordingRef.current !== rec) {
+        seekingRef.current = false
+        queuedSeekRef.current = null
+        return
+      }
+      seekingRef.current = true
+      rec.seek(targetMs, () => {
+        if (recordingRef.current !== rec) {
+          seekingRef.current = false
+          queuedSeekRef.current = null
+          return
+        }
+        const next = queuedSeekRef.current
+        if (next !== null) {
+          queuedSeekRef.current = null
+          step(next)
+        } else {
+          seekingRef.current = false
+        }
+      })
+    }
+    step(millis)
   }
 
   const toggleFullscreen = () => {
