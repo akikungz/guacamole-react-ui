@@ -22,9 +22,12 @@ services:
           chmod 644 /initdb/001-schema.sql
         fi
         mkdir -p /record
-        chown -R 1000:1001 /record
-        find /record -type d -exec chmod 2750 {} +
-        find /record -type f -exec chmod 0640 {} +
+        if chown -R 1001:1001 /record 2>/dev/null; then
+          find /record -type d -exec chmod 2750 {} +
+          find /record -type f -exec chmod 0640 {} +
+        else
+          chmod 1777 /record 2>/dev/null || true
+        fi
     volumes:
       - initdb:/initdb
       - recordings:/record
@@ -53,10 +56,16 @@ services:
 
   guacd:
     image: guacamole/guacd:1.6.0
+    user: "1001:1001"
+    environment:
+      HOME: /tmp
     volumes:
       - recordings:/record
     networks:
       - guacd_net
+    depends_on:
+      initdb:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   guacamole:
