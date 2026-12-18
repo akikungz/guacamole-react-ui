@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match PgPoolOptions::new()
             .max_connections(10)
             .acquire_timeout(Duration::from_secs(5))
-            .connect(&cfg.database_url)
+            .connect_with(cfg.pg_options.clone())
             .await
         {
             Ok(pool) => break pool,
