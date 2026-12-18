@@ -221,6 +221,9 @@ export function ImportConnectionsPage() {
         const existing = existingByGroupAndName.get(`${parentId}\0${row.name}`)
 
         const rowParams: Record<string, string> = { ...row.parameters }
+        if (row.protocol === 'ssh' && !rowParams['terminal-type']) {
+          rowParams['terminal-type'] = 'xterm-256color'
+        }
         if (
           selectedCred &&
           isCredentialCompatibleWithProtocol(selectedCred, row.protocol) &&

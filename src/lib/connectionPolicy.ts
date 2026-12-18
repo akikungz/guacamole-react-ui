@@ -54,6 +54,7 @@ export const PROTOCOL_DEFAULT_PARAMS: Record<string, Record<string, string>> = {
   ssh: {
     port: '22',
     'enable-sftp': 'true',
+    'terminal-type': 'xterm-256color',
   },
   rdp: {
     port: '3389',
@@ -175,11 +176,22 @@ export function filterSchemaForms(
   options: { excludeKeys?: Set<string> } = {},
 ): SchemaFormDef[] {
   const { excludeKeys } = options
+  // Expose SSH terminal-type inside Display settings even though the upstream `behavior` section is hidden.
+  const terminalTypeField = forms
+    .find((f) => (f.name ?? '').toLowerCase() === 'behavior')
+    ?.fields?.find((f) => f.name === 'terminal-type')
+
   const out: SchemaFormDef[] = []
   for (const form of forms) {
     const sectionKey = (form.name ?? '').toLowerCase()
     if (HIDDEN_SCHEMA_SECTIONS.has(sectionKey)) continue
-    const fields = (form.fields ?? []).filter((f) => {
+    const rawFields =
+      sectionKey === 'display' &&
+      terminalTypeField &&
+      !(form.fields ?? []).some((f) => f.name === 'terminal-type')
+        ? [...(form.fields ?? []), terminalTypeField]
+        : (form.fields ?? [])
+    const fields = rawFields.filter((f) => {
       if (HIDDEN_RECORDING_KEYS.has(f.name)) return false
       if (excludeKeys?.has(f.name)) return false
       return true
