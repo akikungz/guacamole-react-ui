@@ -4,6 +4,7 @@ pub mod compliance;
 pub mod credentials;
 pub mod favorites;
 pub mod gateway;
+pub mod identity;
 pub mod preferences;
 pub mod recents;
 pub mod security;

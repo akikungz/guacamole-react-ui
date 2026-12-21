@@ -27,6 +27,7 @@ import { BrandingTab } from './settings/BrandingTab'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
 import { CredentialsTab } from './settings/CredentialsTab'
 import { HistoryTab } from './settings/HistoryTab'
+import { IdentityTab } from './settings/IdentityTab'
 import { PreferencesTab } from './settings/PreferencesTab'
 import { SecurityTab } from './settings/SecurityTab'
 import { TemplatesTab } from './settings/TemplatesTab'
@@ -42,6 +43,7 @@ type SettingsTabId =
   | 'audit'
   | 'connections'
   | 'credentials'
+  | 'identity'
   | 'templates'
   | 'users'
   | 'userGroups'
@@ -78,6 +80,10 @@ const SECTION_META: Record<SettingsTabId, { title: string; subtitle: string }> =
   credentials: {
     title: 'Shared Accounts',
     subtitle: 'Manage reusable central login accounts (passwords and SSH keys) shared across multiple connections.',
+  },
+  identity: {
+    title: 'Identity & SSO',
+    subtitle: 'Configure Authentik API, LDAP / Active Directory, and OpenID Connect providers to test and sync users & groups.',
   },
   templates: {
     title: 'Connection Templates',
@@ -145,6 +151,7 @@ export function SettingsPage() {
     rawTab === 'audit' ||
     rawTab === 'connections' ||
     rawTab === 'credentials' ||
+    rawTab === 'identity' ||
     rawTab === 'templates' ||
     rawTab === 'users' ||
     rawTab === 'userGroups' ||
@@ -165,6 +172,7 @@ export function SettingsPage() {
     activeTab === 'sessions' ||
     (activeTab === 'security' && isSystemAdmin) ||
     (activeTab === 'branding' && isSystemAdmin) ||
+    (activeTab === 'identity' && isSystemAdmin) ||
     (activeTab === 'audit' && canViewAudit) ||
     (activeTab === 'history' && canViewHistory) ||
     (activeTab === 'connections' && canManageConnections) ||
@@ -181,6 +189,7 @@ export function SettingsPage() {
     { id: 'preferences', label: 'Preferences', icon: SlidersIcon, visible: true },
     { id: 'security', label: 'Security', icon: ShieldIcon, visible: isSystemAdmin },
     { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: isSystemAdmin },
+    { id: 'identity', label: 'Identity & SSO', icon: ShieldIcon, visible: isSystemAdmin },
     { id: 'sessions', label: 'Sessions', icon: ActivityIcon, visible: true },
     { id: 'history', label: 'History', icon: HistoryIcon, visible: canViewHistory },
     { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: canViewAudit },
@@ -204,6 +213,7 @@ export function SettingsPage() {
             activeTab !== 'preferences' &&
             activeTab !== 'branding' &&
             activeTab !== 'security' &&
+            activeTab !== 'identity' &&
             activeTab !== 'audit' && (
             <div className="flex items-center gap-2 self-start sm:self-auto">
               <span className="text-xs text-ink-400">Data source</span>
@@ -238,7 +248,7 @@ export function SettingsPage() {
               const href =
                 id === 'sessions'
                   ? '/sessions'
-                  : id === 'preferences' || id === 'branding' || id === 'security'
+                  : id === 'preferences' || id === 'branding' || id === 'security' || id === 'identity'
                     ? `/settings/${id}`
                     : `/settings/${encodeURIComponent(dataSource)}/${id}`
               return (
@@ -290,6 +300,7 @@ export function SettingsPage() {
               {activeTab === 'preferences' && <PreferencesTab />}
               {activeTab === 'security' && <SecurityTab isAdmin={isSystemAdmin} />}
               {activeTab === 'branding' && <BrandingTab isAdmin={isSystemAdmin} />}
+              {activeTab === 'identity' && <IdentityTab isAdmin={isSystemAdmin} />}
               {activeTab === 'history' && (
                 <HistoryTab dataSource={dataSource} useAuditorEndpoint={!isAdmin} />
               )}

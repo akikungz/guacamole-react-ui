@@ -172,6 +172,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/soc/sessions/{session_id}/terminate",
             post(routes::compliance::terminate_soc_session),
         )
+        .route("/identity/status", get(routes::identity::get_identity_status))
+        .route(
+            "/identity/providers",
+            get(routes::identity::list_providers).post(routes::identity::create_provider),
+        )
+        .route(
+            "/identity/providers/{id}",
+            axum::routing::put(routes::identity::update_provider)
+                .delete(routes::identity::delete_provider),
+        )
+        .route(
+            "/identity/providers/{id}/test",
+            post(routes::identity::test_provider),
+        )
+        .route(
+            "/identity/providers/{id}/sync",
+            post(routes::identity::sync_provider),
+        )
         .route("/sessions/keepalive", post(routes::gateway::keepalive_session))
         // Keep 2 MiB payload cap scoped to custom-api endpoints (logos & thumbnails)
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));

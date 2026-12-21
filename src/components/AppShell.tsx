@@ -110,6 +110,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
       preferences: { group: 'Configuration', label: 'Preferences' },
       branding: { group: 'Governance', label: 'Branding & Theme' },
       security: { group: 'Governance', label: 'Security & Watermark' },
+      identity: { group: 'Governance', label: 'Identity & SSO' },
       history: { group: 'Administration', label: 'Session History' },
       audit: { group: 'Administration', label: 'Audit Log' },
       connections: { group: 'Administration', label: 'Connections Inventory' },
@@ -259,6 +260,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     ...(isSystemAdmin
       ? [
           { to: '/settings/security', label: 'Security & Watermark', icon: ShieldIcon },
+          { to: '/settings/identity', label: 'Identity & SSO', icon: UsersIcon },
           { to: '/settings/branding', label: 'Branding & Theme', icon: PaletteIcon },
         ]
       : []),

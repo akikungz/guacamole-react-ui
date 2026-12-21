@@ -471,3 +471,119 @@ export function terminateSocSession(sessionId: string, reason?: string): Promise
     { method: 'POST', json: { reason: reason?.trim() ?? '' } },
   )
 }
+
+// ---- Identity Providers & Directory Sync (Authentik / LDAP / OIDC) ---------
+
+export type IdentityProviderType = 'authentik' | 'ldap' | 'oidc'
+
+export interface IdentityProviderConfig {
+  baseUrl?: string
+  issuerUrl?: string
+  jwksUrl?: string
+  clientId?: string
+  redirectUri?: string
+  usernameClaim?: string
+  groupsClaim?: string
+  hostname?: string
+  port?: number | null
+  encryptionMethod?: string
+  userBaseDn?: string
+  groupBaseDn?: string
+  bindDn?: string
+  usernameAttribute?: string
+  groupNameAttribute?: string
+  memberAttribute?: string
+  userSearchFilter?: string
+  groupSearchFilter?: string
+}
+
+export interface IdentityProvider {
+  id: string
+  name: string
+  providerType: IdentityProviderType
+  enabled: boolean
+  description: string
+  config: IdentityProviderConfig
+  hasSecret: boolean
+  lastSyncAt: string | null
+  lastSyncStatus: string | null
+  lastSyncSummary: string
+  syncedUsersCount: number
+  syncedGroupsCount: number
+  createdBy?: string | null
+  updatedBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UpsertIdentityProviderInput {
+  name: string
+  providerType: IdentityProviderType
+  enabled: boolean
+  description: string
+  config: IdentityProviderConfig
+  secret?: string
+  clearSecret?: boolean
+}
+
+export interface IdentityStatus {
+  auditorGroups: string[]
+  socOperatorGroups: string[]
+  providersCount: number
+  enabledProvidersCount: number
+}
+
+export interface ProviderTestResult {
+  ok: boolean
+  message: string
+  details: Record<string, unknown>
+}
+
+export interface ProviderSyncResult {
+  ok: boolean
+  message: string
+  usersCreated: number
+  usersUpdated: number
+  groupsCreated: number
+  membershipsAdded: number
+  totalUsersSeen: number
+  totalGroupsSeen: number
+}
+
+export function fetchIdentityStatus(): Promise<IdentityStatus> {
+  return customRequest<IdentityStatus>('identity/status')
+}
+
+export function fetchIdentityProviders(): Promise<IdentityProvider[]> {
+  return customRequest<IdentityProvider[]>('identity/providers')
+}
+
+export function postIdentityProvider(input: UpsertIdentityProviderInput): Promise<IdentityProvider> {
+  return customRequest<IdentityProvider>('identity/providers', { method: 'POST', json: input })
+}
+
+export function putIdentityProvider(
+  id: string,
+  input: UpsertIdentityProviderInput,
+): Promise<IdentityProvider> {
+  return customRequest<IdentityProvider>(`identity/providers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteIdentityProvider(id: string): Promise<void> {
+  return customRequest<void>(`identity/providers/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function testIdentityProvider(id: string): Promise<ProviderTestResult> {
+  return customRequest<ProviderTestResult>(`identity/providers/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+  })
+}
+
+export function syncIdentityProvider(id: string): Promise<ProviderSyncResult> {
+  return customRequest<ProviderSyncResult>(`identity/providers/${encodeURIComponent(id)}/sync`, {
+    method: 'POST',
+  })
+}
