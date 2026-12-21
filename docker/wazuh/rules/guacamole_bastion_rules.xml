@@ -45,7 +45,7 @@
 
   <rule id="100505" level="3">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type">^SESSION_(STARTED|JOINED|ACCESS)$</field>
+    <field name="bastion.event_type" type="pcre2">^SESSION_(STARTED|JOINED|ACCESS)$</field>
     <description>Guacamole Bastion: $(dstuser) initiated/accessed session $(bastion.target) ($(bastion.reason)).</description>
     <group>session_access,pci_dss_10.2.1,</group>
   </rule>
@@ -75,7 +75,7 @@
 
   <rule id="100509" level="5">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type">^FILE_(UPLOADED|DOWNLOADED)$</field>
+    <field name="bastion.event_type" type="pcre2">^FILE_(UPLOADED|DOWNLOADED)$</field>
     <description>Guacamole Bastion: file transfer $(bastion.event_type) by $(dstuser) — $(bastion.target).</description>
     <group>file_transfer,dlp,pci_dss_10.2.1,</group>
   </rule>
@@ -89,21 +89,21 @@
 
   <rule id="100511" level="7">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type">^CREDENTIAL_(CREATED|UPDATED|DELETED)$</field>
+    <field name="bastion.event_type" type="pcre2">^CREDENTIAL_(CREATED|UPDATED|DELETED)$</field>
     <description>Guacamole Bastion Vault: $(bastion.event_type) on shared account $(bastion.target) by $(dstuser).</description>
     <group>credential_vault,pci_dss_10.2.5,</group>
   </rule>
 
   <rule id="100512" level="8">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type">^(POLICY_UPDATED|POLICY_RESET|BRANDING_UPDATED)$</field>
+    <field name="bastion.event_type" type="pcre2">^(POLICY_UPDATED|POLICY_RESET|BRANDING_UPDATED)$</field>
     <description>Guacamole Bastion Governance: $(bastion.event_type) by $(dstuser) ($(bastion.reason)).</description>
     <group>policy_change,pci_dss_10.2.7,</group>
   </rule>
 
   <rule id="100513" level="7">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type">^(USER_CREATED|USER_UPDATED|USER_DELETED|USER_PASSWORD_CHANGED|PERMISSIONS_UPDATED|GROUP_MEMBERSHIP_UPDATED)$</field>
+    <field name="bastion.event_type" type="pcre2">^(USER_CREATED|USER_UPDATED|USER_DELETED|USER_PASSWORD_CHANGED|PERMISSIONS_UPDATED|GROUP_MEMBERSHIP_UPDATED)$</field>
     <description>Guacamole Bastion IAM: $(bastion.event_type) on $(bastion.target) by $(dstuser).</description>
     <group>iam_change,pci_dss_10.2.5,</group>
   </rule>

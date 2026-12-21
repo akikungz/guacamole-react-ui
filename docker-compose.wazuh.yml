@@ -19,13 +19,6 @@ services:
     image: wazuh/wazuh-manager:${WAZUH_VERSION:-4.9.2}
     hostname: wazuh-manager
     restart: unless-stopped
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
-      nofile:
-        soft: 655360
-        hard: 655360
     ports:
       - "${WAZUH_API_PORT:-55000}:55000"
       - "${WAZUH_SYSLOG_PORT:-514}:514/udp"
@@ -39,8 +32,8 @@ services:
       - wazuh_etc:/var/ossec/etc
       - wazuh_logs:/var/ossec/logs
       - wazuh_queue:/var/ossec/queue
-      - ./docker/wazuh/decoders/guacamole_bastion_decoders.xml:/var/ossec/etc/decoders/guacamole_bastion_decoders.xml:ro
-      - ./docker/wazuh/rules/guacamole_bastion_rules.xml:/var/ossec/etc/rules/guacamole_bastion_rules.xml:ro
+      - ./docker/wazuh/decoders/guacamole_bastion_decoders.xml:/wazuh-config-mount/etc/decoders/guacamole_bastion_decoders.xml:ro
+      - ./docker/wazuh/rules/guacamole_bastion_rules.xml:/wazuh-config-mount/etc/rules/guacamole_bastion_rules.xml:ro
     networks:
       - default
 

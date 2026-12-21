@@ -5,12 +5,11 @@
 -->
 
 <decoder name="guacamole-bastion">
-  <program_name>custom-api</program_name>
-  <prematch>\[bastion@0 </prematch>
+  <prematch type="pcre2">custom-api\s+\S+\s+[A-Z_]+\s+\[bastion@0 </prematch>
 </decoder>
 
 <decoder name="guacamole-bastion-fields">
   <parent>guacamole-bastion</parent>
-  <regex type="pcre2">([A-Z_]+) \[bastion@0 seq="(\d+)" actor="([^"]*)" ip="([^"]*)" target="([^"]*)" hash="([a-f0-9]+)"\]\s*(.*)$</regex>
+  <regex type="pcre2">custom-api\s+\S+\s+([A-Z_]+)\s+\[bastion@0 seq="(\d+)" actor="([^"]*)" ip="([^"]*)" target="([^"]*)" hash="([a-f0-9]+)"\]\s*(.*)$</regex>
   <order>bastion.event_type, bastion.seq, dstuser, srcip, bastion.target, bastion.event_hash, bastion.reason</order>
 </decoder>
