@@ -2,14 +2,14 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use reqwest::{Client, redirect::Policy};
 use sqlx::{FromRow, PgPool};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::{auth::AuthenticatedUser, config::Config, error::ApiResult};
 
@@ -49,8 +49,11 @@ pub struct ActiveTunnelTracker {
     pub target_id: String,
     pub actor_ip: String,
     pub started_at: Instant,
+    pub started_epoch_ms: u64,
     pub last_input_ms: AtomicU64,
     pub logged_streams: Mutex<HashSet<String>>,
+    pub killed: AtomicBool,
+    pub kill_notify: Notify,
 }
 
 impl ActiveTunnelTracker {
@@ -63,6 +66,7 @@ impl ActiveTunnelTracker {
         target_id: String,
         actor_ip: String,
     ) -> Self {
+        let now_ms = now_epoch_ms();
         Self {
             session_id,
             username,
@@ -72,9 +76,21 @@ impl ActiveTunnelTracker {
             target_id,
             actor_ip,
             started_at: Instant::now(),
-            last_input_ms: AtomicU64::new(now_epoch_ms()),
+            started_epoch_ms: now_ms,
+            last_input_ms: AtomicU64::new(now_ms),
             logged_streams: Mutex::new(HashSet::new()),
+            killed: AtomicBool::new(false),
+            kill_notify: Notify::new(),
         }
+    }
+
+    pub fn request_kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        self.kill_notify.notify_waiters();
+    }
+
+    pub fn is_killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
     }
 
     pub fn touch(&self) {

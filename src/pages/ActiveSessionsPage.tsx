@@ -3,6 +3,11 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
+  fetchCustomApiCapabilities,
+  fetchSocSessions,
+  terminateSocSession,
+} from '../api/customApi'
+import {
   getActiveConnections,
   getAllConnectionTrees,
   killActiveConnections,
@@ -31,6 +36,9 @@ interface EnrichedSession {
   dataSource: string
   session: ActiveConnection
   connection?: Connection
+  viaSoc?: boolean
+  protocolOverride?: string
+  nameOverride?: string
 }
 
 function indexConnections(group: ConnectionGroup, map: Map<string, Connection>) {
@@ -54,6 +62,14 @@ export function ActiveSessionsPage() {
     return () => window.clearInterval(id)
   }, [branding.appName])
 
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const useSocGateway = Boolean(capsQuery.data?.isSocOperator && !capsQuery.data?.isAdmin)
+
   const treesQuery = useQuery({
     queryKey: ['connection-trees', session.availableDataSources],
     queryFn: ({ signal }) => getAllConnectionTrees(session.availableDataSources, signal),
@@ -61,15 +77,38 @@ export function ActiveSessionsPage() {
   })
 
   const sessionsQuery = useQuery({
-    queryKey: ['active-sessions', session.availableDataSources],
+    queryKey: ['active-sessions', session.availableDataSources, useSocGateway],
     queryFn: async () => {
+      if (useSocGateway) {
+        const socList = await fetchSocSessions()
+        return socList.map((s) => ({
+          dataSource: s.dataSource,
+          viaSoc: true,
+          nameOverride: s.connectionName,
+          protocolOverride: s.protocol,
+          session: {
+            identifier: s.sessionId,
+            connectionIdentifier: s.targetId,
+            startDate: s.startDate,
+            remoteHost: s.remoteHost,
+            username: s.username,
+            connectable: false,
+          } as ActiveConnection,
+        }))
+      }
       const results = await Promise.allSettled(
         session.availableDataSources.map(async (ds) => ({
           dataSource: ds,
           entries: await getActiveConnections(ds),
         })),
       )
-      const list: Array<{ dataSource: string; session: ActiveConnection }> = []
+      const list: Array<{
+        dataSource: string
+        session: ActiveConnection
+        viaSoc?: boolean
+        nameOverride?: string
+        protocolOverride?: string
+      }> = []
       for (const r of results) {
         if (r.status !== 'fulfilled') continue
         for (const item of Object.values(r.value.entries)) {
@@ -93,10 +132,13 @@ export function ActiveSessionsPage() {
 
   const enriched: EnrichedSession[] = useMemo(() => {
     return (sessionsQuery.data ?? [])
-      .map(({ dataSource, session: active }) => ({
+      .map(({ dataSource, session: active, viaSoc, nameOverride, protocolOverride }) => ({
         key: `${dataSource}:${active.identifier}`,
         dataSource,
         session: active,
+        viaSoc,
+        nameOverride,
+        protocolOverride,
         connection: active.connectionIdentifier
           ? connectionLookup.get(dataSource)?.get(active.connectionIdentifier)
           : undefined,
@@ -106,15 +148,21 @@ export function ActiveSessionsPage() {
 
   const killMutation = useMutation({
     mutationFn: async ({ items, reason }: { items: EnrichedSession[]; reason?: string }) => {
+      const socItems = items.filter((i) => i.viaSoc)
+      const guacItems = items.filter((i) => !i.viaSoc)
+      const tasks: Array<Promise<unknown>> = socItems.map((i) =>
+        terminateSocSession(i.session.identifier, reason),
+      )
       const byDs = new Map<string, string[]>()
-      for (const item of items) {
+      for (const item of guacItems) {
         const arr = byDs.get(item.dataSource) ?? []
         arr.push(item.session.identifier)
         byDs.set(item.dataSource, arr)
       }
-      await Promise.all(
-        Array.from(byDs.entries()).map(([ds, ids]) => killActiveConnections(ds, ids, reason)),
-      )
+      for (const [ds, ids] of byDs.entries()) {
+        tasks.push(killActiveConnections(ds, ids, reason))
+      }
+      await Promise.all(tasks)
     },
     onSuccess: () => {
       setSelected(new Set())
@@ -337,10 +385,10 @@ export function ActiveSessionsPage() {
                           <div className="flex items-center gap-2.5">
                             <span className="h-2 w-2 shrink-0 rounded-full bg-avocado-400" />
                             <span className="font-medium text-ink-100 text-[0.8125rem]">
-                              {item.connection?.name ?? `Connection #${item.session.connectionIdentifier ?? '?'}`}
+                              {item.nameOverride ?? item.connection?.name ?? `Connection #${item.session.connectionIdentifier ?? '?'}`}
                             </span>
-                            {item.connection?.protocol && (
-                              <ProtocolBadge protocol={item.connection.protocol} />
+                            {(item.protocolOverride || item.connection?.protocol) && (
+                              <ProtocolBadge protocol={item.protocolOverride || item.connection!.protocol} />
                             )}
                           </div>
                         </td>

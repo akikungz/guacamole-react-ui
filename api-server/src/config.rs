@@ -25,6 +25,23 @@ pub struct Config {
     pub vault_key: [u8; 32],
     /// Whether `CREDENTIAL_VAULT_KEY` was explicitly provided rather than derived from `DATABASE_URL`.
     pub vault_key_explicit: bool,
+    /// Primary JDBC data source name storing connections & history (default: "postgresql").
+    pub connection_data_source: String,
+    /// Path where session recordings are mounted read-only for Auditor playback.
+    pub recording_search_path: String,
+    /// Guacamole user group names granted read-only Auditor role (audit log, history, recordings).
+    pub auditor_groups: Vec<String>,
+    /// Guacamole user group names granted SOC Operator role (active sessions + force terminate + audit/history).
+    pub soc_operator_groups: Vec<String>,
+}
+
+fn parse_group_list(var_name: &str, default: &str) -> Vec<String> {
+    env::var(var_name)
+        .unwrap_or_else(|_| default.to_string())
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 fn derive_vault_key(material: &str) -> [u8; 32] {
@@ -126,6 +143,20 @@ impl Config {
             ),
         };
 
+        let connection_data_source = env::var("CONNECTION_DATA_SOURCE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "postgresql".to_string());
+        let recording_search_path = env::var("RECORDING_SEARCH_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/record".to_string());
+        let auditor_groups = parse_group_list("AUDITOR_GROUPS", "bastion-auditors,auditors");
+        let soc_operator_groups =
+            parse_group_list("SOC_OPERATOR_GROUPS", "bastion-soc,soc-operators");
+
         Self {
             host,
             port,
@@ -138,6 +169,10 @@ impl Config {
             audit_retention_days,
             vault_key,
             vault_key_explicit,
+            connection_data_source,
+            recording_search_path,
+            auditor_groups,
+            soc_operator_groups,
         }
     }
 }

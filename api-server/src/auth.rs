@@ -18,8 +18,11 @@ pub struct AuthenticatedUser {
     pub username: String,
     pub data_source: String,
     pub is_admin: bool,
+    pub is_auditor: bool,
+    pub is_soc_operator: bool,
     pub can_manage_templates: bool,
     pub is_anonymous: bool,
+    pub groups: Vec<String>,
 }
 
 /// Axum extractor for any valid Guacamole user.
@@ -29,6 +32,16 @@ pub struct AuthUser(pub AuthenticatedUser);
 /// Axum extractor requiring Guacamole system ADMINISTER permission.
 #[derive(Debug, Clone)]
 pub struct AdminUser(pub AuthenticatedUser);
+
+/// Axum extractor requiring ADMINISTER, Auditor group membership, or SOC Operator group membership
+/// (strictly for read-only audit, session history, and recording playback routes).
+#[derive(Debug, Clone)]
+pub struct AuditorUser(pub AuthenticatedUser);
+
+/// Axum extractor requiring ADMINISTER or SOC Operator group membership
+/// (for monitoring and force-disconnecting active sessions).
+#[derive(Debug, Clone)]
+pub struct SocOperatorUser(pub AuthenticatedUser);
 
 /// Axum extractor requiring ADMINISTER or CREATE_CONNECTION permission.
 #[derive(Debug, Clone)]
@@ -167,12 +180,32 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
         }
     }
 
+    // Resolve effective Guacamole user groups (direct + nested) directly from PostgreSQL.
+    // Works for both local PostgreSQL users and LDAP/OIDC users mapped to PostgreSQL groups.
+    let groups = if is_anonymous {
+        Vec::new()
+    } else {
+        fetch_user_effective_groups(&state.db, &username).await
+    };
+
+    let in_auditor_group = groups
+        .iter()
+        .any(|g| state.config.auditor_groups.iter().any(|ag| g.eq_ignore_ascii_case(ag)));
+    let in_soc_group = groups
+        .iter()
+        .any(|g| state.config.soc_operator_groups.iter().any(|sg| g.eq_ignore_ascii_case(sg)));
+    let is_soc_operator = is_admin || in_soc_group;
+    let is_auditor = is_admin || in_auditor_group || in_soc_group;
+
     let user = AuthenticatedUser {
         username,
         data_source: auth.data_source,
         is_admin,
+        is_auditor,
+        is_soc_operator,
         can_manage_templates,
         is_anonymous,
+        groups,
     };
 
     let ttl = Duration::from_secs(state.config.auth_cache_ttl_secs);
@@ -190,6 +223,48 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
     );
 
     Ok(user)
+}
+
+async fn fetch_user_effective_groups(db: &sqlx::PgPool, username: &str) -> Vec<String> {
+    let rows: Result<Vec<(String,)>, sqlx::Error> = sqlx::query_as(
+        r#"
+        WITH RECURSIVE group_tree AS (
+            SELECT g.user_group_id, ge.entity_id, ge.name
+            FROM guacamole_entity ue
+            JOIN guacamole_user_group_member m
+              ON m.member_entity_id = ue.entity_id
+            JOIN guacamole_user_group g
+              ON g.user_group_id = m.user_group_id
+            JOIN guacamole_entity ge
+              ON ge.entity_id = g.entity_id
+            WHERE ue.type = 'USER'
+              AND LOWER(ue.name) = LOWER($1)
+              AND g.disabled = FALSE
+            UNION
+            SELECT pg.user_group_id, pge.entity_id, pge.name
+            FROM group_tree gt
+            JOIN guacamole_user_group_member pm
+              ON pm.member_entity_id = gt.entity_id
+            JOIN guacamole_user_group pg
+              ON pg.user_group_id = pm.user_group_id
+            JOIN guacamole_entity pge
+              ON pge.entity_id = pg.entity_id
+            WHERE pg.disabled = FALSE
+        )
+        SELECT DISTINCT name FROM group_tree ORDER BY name
+        "#,
+    )
+    .bind(username)
+    .fetch_all(db)
+    .await;
+
+    match rows {
+        Ok(list) => list.into_iter().map(|(name,)| name).collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, username = %username, "Unable to query user group memberships");
+            Vec::new()
+        }
+    }
 }
 
 pub fn extract_token_header(headers: &HeaderMap) -> Result<&str, ApiError> {
@@ -232,6 +307,41 @@ impl FromRequestParts<AppState> for AdminUser {
             ));
         }
         Ok(AdminUser(user))
+    }
+}
+
+impl FromRequestParts<AppState> for AuditorUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if !user.is_auditor {
+            return Err(ApiError::Forbidden(
+                "Auditor, SOC Operator, or Administrator permission is required for this action."
+                    .into(),
+            ));
+        }
+        Ok(AuditorUser(user))
+    }
+}
+
+impl FromRequestParts<AppState> for SocOperatorUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if !user.is_soc_operator {
+            return Err(ApiError::Forbidden(
+                "SOC Operator or Administrator permission is required for this action.".into(),
+            ));
+        }
+        Ok(SocOperatorUser(user))
     }
 }
 

@@ -44,8 +44,11 @@ async fn capabilities(AuthUser(user): AuthUser) -> Json<Value> {
         "username": user.username,
         "dataSource": user.data_source,
         "isAdmin": user.is_admin,
+        "isAuditor": user.is_auditor,
+        "isSocOperator": user.is_soc_operator,
         "canManageTemplates": user.can_manage_templates,
-        "isAnonymous": user.is_anonymous
+        "isAnonymous": user.is_anonymous,
+        "groups": user.groups
     }))
 }
 
@@ -156,6 +159,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/audit/verify", get(routes::audit::verify_audit_chain))
         .route("/audit/export.csv", get(routes::audit::export_audit_csv))
         .route("/audit/session-access", post(routes::audit::log_session_access))
+        .route(
+            "/history/connections",
+            get(routes::compliance::list_auditor_history),
+        )
+        .route(
+            "/history/connections/{id}/logs/{name}",
+            get(routes::compliance::stream_auditor_recording),
+        )
+        .route("/soc/sessions", get(routes::compliance::list_soc_sessions))
+        .route(
+            "/soc/sessions/{session_id}/terminate",
+            post(routes::compliance::terminate_soc_session),
+        )
         .route("/sessions/keepalive", post(routes::gateway::keepalive_session))
         // Keep 2 MiB payload cap scoped to custom-api endpoints (logos & thumbnails)
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));

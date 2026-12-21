@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import Guacamole from 'guacamole-common-js'
+import { auditorRecordingLogUrl } from '../api/customApi'
 import { recordingLogUrl } from '../api/endpoints'
 import { currentToken } from '../api/http'
 import { useSession } from '../auth/useAuth'
@@ -19,6 +20,8 @@ import { formatDuration } from '../lib/format'
 
 export function RecordingPlayerPage() {
   const { dataSource = '', identifier = '', name = '' } = useParams()
+  const [searchParams] = useSearchParams()
+  const isAuditorMode = searchParams.get('mode') === 'auditor'
   const session = useSession()
   const viewportRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
@@ -58,7 +61,9 @@ export function RecordingPlayerPage() {
     let disposed = false
     seekingRef.current = false
     queuedSeekRef.current = null
-    const url = recordingLogUrl(dataSource, identifier, name)
+    const url = isAuditorMode
+      ? auditorRecordingLogUrl(identifier, name)
+      : recordingLogUrl(dataSource, identifier, name)
     const token = currentToken() ?? ''
     const tunnel = new Guacamole.StaticHTTPTunnel(url, false, { 'Guacamole-Token': token })
     const recording = new Guacamole.SessionRecording(tunnel)
@@ -111,7 +116,7 @@ export function RecordingPlayerPage() {
       queuedSeekRef.current = null
       host.innerHTML = ''
     }
-  }, [dataSource, identifier, name, fitDisplay])
+  }, [dataSource, identifier, name, isAuditorMode, fitDisplay])
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))

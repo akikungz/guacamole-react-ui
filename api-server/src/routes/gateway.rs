@@ -30,10 +30,11 @@ use crate::{
     error::ApiResult,
     routes::{
         audit::record_audit_event,
+        compliance::index_history_recordings_from_json,
         credentials::{
             CREDENTIAL_SENTINEL_PARAM, ResolvedSharedCredential,
             apply_shared_credential_to_params, is_connection_bound_to_credential,
-            remove_connection_credential_binding, resolve_shared_credential,
+            remove_connection_credential_binding, resolve_shared_credential_for_user,
             upsert_connection_credential_binding,
         },
     },
@@ -826,17 +827,20 @@ pub async fn proxy_websocket_tunnel(
             let _ = up_write.shutdown().await;
         });
 
-        let (timeout_tx, mut timeout_rx) = tokio::sync::oneshot::channel::<()>();
-        let mut timeout_tx = Some(timeout_tx);
+        let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<&'static [u8]>();
+        let mut close_tx = Some(close_tx);
 
         let mut u2c = tokio::spawn(async move {
             let mut buf = [0u8; 16384];
             loop {
                 tokio::select! {
                     biased;
-                    _ = &mut timeout_rx => {
-                        // Send unmasked RFC 6455 Close frame: code 1000, reason "522" (0x020a = inactivity)
-                        let close_frame: [u8; 7] = [0x88, 0x05, 0x03, 0xe8, b'5', b'2', b'2'];
+                    reason_res = &mut close_rx => {
+                        let code_bytes = reason_res.unwrap_or(b"522");
+                        // Send unmasked RFC 6455 Close frame: status 1000 + Guacamole reason code bytes
+                        let mut close_frame = Vec::with_capacity(4 + code_bytes.len());
+                        close_frame.extend_from_slice(&[0x88, (2 + code_bytes.len()) as u8, 0x03, 0xe8]);
+                        close_frame.extend_from_slice(code_bytes);
                         let _ = client_write.write_all(&close_frame).await;
                         let _ = client_write.shutdown().await;
                         break;
@@ -857,6 +861,7 @@ pub async fn proxy_websocket_tunnel(
         });
 
         let mut timed_out = false;
+        let mut force_killed = false;
         let mut idle_tick = tokio::time::interval(Duration::from_secs(5));
         idle_tick.tick().await;
 
@@ -870,6 +875,16 @@ pub async fn proxy_websocket_tunnel(
                     c2u.abort();
                     break res.ok();
                 }
+                _ = tracker_bg.kill_notify.notified() => {
+                    force_killed = true;
+                    c2u.abort();
+                    if let Some(tx) = close_tx.take() {
+                        // 519 (0x0207) / 513 (0x0201) = server closed connection by operator
+                        let _ = tx.send(b"513");
+                    }
+                    let _ = u2c.await;
+                    break None;
+                }
                 _ = idle_tick.tick() => {
                     if let Ok(pol) = state_bg.get_security_policy().await {
                         if pol.idle_timeout_minutes > 0 {
@@ -877,8 +892,8 @@ pub async fn proxy_websocket_tunnel(
                             if tracker_bg.idle_elapsed_ms() >= limit_ms {
                                 timed_out = true;
                                 c2u.abort();
-                                if let Some(tx) = timeout_tx.take() {
-                                    let _ = tx.send(());
+                                if let Some(tx) = close_tx.take() {
+                                    let _ = tx.send(b"522");
                                 }
                                 let _ = u2c.await;
                                 break None;
@@ -915,6 +930,14 @@ pub async fn proxy_websocket_tunnel(
                 }),
             )
             .await;
+        } else if force_killed {
+            // SESSION_TERMINATED is already recorded by the SOC terminate endpoint.
+            tracing::info!(
+                session_id = %tracker_bg.session_id,
+                username = %tracker_bg.username,
+                duration_secs,
+                "WebSocket tunnel closed by SOC forced disconnect"
+            );
         } else {
             record_audit_event(
                 &state_bg,
@@ -1356,6 +1379,33 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 }
                 return build_buffered_response(status, &resp_headers, resp_bytes);
             }
+        }
+
+        // Index recording UUIDs from admin history responses so read-only Auditors can play recordings.
+        if method == Method::GET
+            && seg_refs.len() == 5
+            && seg_refs[0] == "session"
+            && seg_refs[1] == "data"
+            && seg_refs[3] == "history"
+            && seg_refs[4] == "connections"
+        {
+            let ds = seg_refs[2].to_string();
+            let mut builder = state.proxy_http.get(&upstream_url);
+            builder = forward_request_headers(builder, &headers, &actor_ip, true);
+            let resp = match builder.send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::error!(error = %err, "History GET proxy failed");
+                    return (StatusCode::BAD_GATEWAY, "Guacamole API unreachable").into_response();
+                }
+            };
+            let status = resp.status();
+            let resp_headers = resp.headers().clone();
+            let resp_bytes = resp.bytes().await.unwrap_or_default();
+            if status.is_success() {
+                index_history_recordings_from_json(&state, &ds, &resp_bytes).await;
+            }
+            return build_buffered_response(status, &resp_headers, resp_bytes);
         }
 
         let mut builder = state.proxy_http.request(method.clone(), &upstream_url);
@@ -1864,7 +1914,7 @@ fn take_credential_sentinel(conn_val: &mut Value) -> Option<String> {
 async fn require_credential_manager_caller(
     state: &AppState,
     token: Option<&str>,
-) -> Result<(), (StatusCode, String)> {
+) -> Result<AuthenticatedUser, (StatusCode, String)> {
     let Some(tok) = token.filter(|t| !t.trim().is_empty()) else {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -1889,7 +1939,7 @@ async fn require_credential_manager_caller(
             "Connection creation or administrator permission is required to assign shared accounts.".into(),
         ));
     }
-    Ok(())
+    Ok(user)
 }
 
 async fn inject_shared_credential_on_connection_json(
@@ -1904,10 +1954,13 @@ async fn inject_shared_credential_on_connection_json(
         return Ok(None);
     }
 
-    require_credential_manager_caller(state, token).await?;
-    let cred = resolve_shared_credential(state, &cred_id)
+    let caller = require_credential_manager_caller(state, token).await?;
+    let cred = resolve_shared_credential_for_user(state, &cred_id, &caller)
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        .map_err(|e| match e {
+            crate::error::ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
+            other => (StatusCode::BAD_REQUEST, other.to_string()),
+        })?;
 
     let proto = conn_val
         .get("protocol")
@@ -1941,7 +1994,7 @@ async fn inject_shared_credentials_on_patch_array(
     };
 
     let mut actions = Vec::with_capacity(arr.len());
-    let mut verified_caller = false;
+    let mut verified_caller: Option<AuthenticatedUser> = None;
     let mut cred_cache: HashMap<String, ResolvedSharedCredential> = HashMap::new();
 
     for item in arr.iter_mut() {
@@ -1973,16 +2026,22 @@ async fn inject_shared_credentials_on_patch_array(
             if let Some(conn_val) = op_obj.get_mut("value") {
                 if let Some(cred_id) = take_credential_sentinel(conn_val) {
                     if !cred_id.is_empty() {
-                        if !verified_caller {
-                            require_credential_manager_caller(state, token).await?;
-                            verified_caller = true;
+                        if verified_caller.is_none() {
+                            verified_caller =
+                                Some(require_credential_manager_caller(state, token).await?);
                         }
+                        let caller = verified_caller.as_ref().unwrap();
                         let cred = if let Some(cached) = cred_cache.get(&cred_id) {
                             cached.clone()
                         } else {
-                            let loaded = resolve_shared_credential(state, &cred_id)
+                            let loaded = resolve_shared_credential_for_user(state, &cred_id, caller)
                                 .await
-                                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+                                .map_err(|e| match e {
+                                    crate::error::ApiError::Forbidden(m) => {
+                                        (StatusCode::FORBIDDEN, m)
+                                    }
+                                    other => (StatusCode::BAD_REQUEST, other.to_string()),
+                                })?;
                             cred_cache.insert(cred_id.clone(), loaded.clone());
                             loaded
                         };

@@ -502,6 +502,9 @@ pub struct SharedCredentialDto {
     pub has_private_key: bool,
     pub has_passphrase: bool,
     pub linked_connections: i64,
+    pub visibility: String,
+    pub allowed_users: Vec<String>,
+    pub allowed_groups: Vec<String>,
     pub created_by: Option<String>,
     pub updated_by: Option<String>,
     pub created_at: i64,
@@ -532,11 +535,56 @@ pub struct UpsertCredentialRequest {
     pub passphrase: Option<String>,
     #[serde(default)]
     pub clear_passphrase: bool,
+    #[serde(default = "default_credential_visibility")]
+    pub visibility: String,
+    #[serde(default)]
+    pub allowed_users: Vec<String>,
+    #[serde(default)]
+    pub allowed_groups: Vec<String>,
+}
+
+fn default_credential_visibility() -> String {
+    "all".to_string()
 }
 
 impl UpsertCredentialRequest {
     pub fn normalized_auth_type(&self) -> String {
         self.auth_type.trim().to_ascii_lowercase()
+    }
+
+    pub fn normalized_visibility(&self) -> String {
+        let v = self.visibility.trim().to_ascii_lowercase();
+        if v == "restricted" {
+            "restricted".to_string()
+        } else {
+            "all".to_string()
+        }
+    }
+
+    pub fn normalized_allowed_users(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .allowed_users
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .collect();
+        out.sort_by_key(|a| a.to_ascii_lowercase());
+        out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        out.truncate(100);
+        out
+    }
+
+    pub fn normalized_allowed_groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .allowed_groups
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .collect();
+        out.sort_by_key(|a| a.to_ascii_lowercase());
+        out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        out.truncate(100);
+        out
     }
 
     pub fn validate(&self, is_create: bool) -> Result<(), ApiError> {
@@ -555,6 +603,12 @@ impl UpsertCredentialRequest {
         if !matches!(auth_type.as_str(), "password" | "ssh-key") {
             return Err(ApiError::BadRequest(
                 "authType must be 'password' or 'ssh-key'.".into(),
+            ));
+        }
+        let vis = self.visibility.trim().to_ascii_lowercase();
+        if !vis.is_empty() && !matches!(vis.as_str(), "all" | "restricted") {
+            return Err(ApiError::BadRequest(
+                "visibility must be 'all' or 'restricted'.".into(),
             ));
         }
         let trimmed_user = self.username.trim();

@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod branding;
+pub mod compliance;
 pub mod credentials;
 pub mod favorites;
 pub mod gateway;

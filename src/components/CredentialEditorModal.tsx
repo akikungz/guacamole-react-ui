@@ -7,6 +7,7 @@ import {
   putSharedCredential,
   type SharedCredential,
   type SharedCredentialAuthType,
+  type SharedCredentialVisibility,
 } from '../api/customApi'
 import { AlertTriangleIcon, EyeIcon, EyeOffIcon, KeyIcon, ShieldIcon, XIcon } from './Icons'
 
@@ -47,6 +48,15 @@ export function CredentialEditorModal({
   const [privateKey, setPrivateKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [clearPassphrase, setClearPassphrase] = useState(false)
+  const [visibility, setVisibility] = useState<SharedCredentialVisibility>(
+    credential?.visibility ?? 'all',
+  )
+  const [allowedUsersText, setAllowedUsersText] = useState(
+    (credential?.allowedUsers ?? []).join(', '),
+  )
+  const [allowedGroupsText, setAllowedGroupsText] = useState(
+    (credential?.allowedGroups ?? []).join(', '),
+  )
   const [showSecret, setShowSecret] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -105,6 +115,12 @@ export function CredentialEditorModal({
     setSaving(true)
     setError(null)
     try {
+      const parseList = (text: string) =>
+        text
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+
       const payload = {
         name: name.trim(),
         description: description.trim(),
@@ -115,6 +131,9 @@ export function CredentialEditorModal({
         privateKey: authType === 'ssh-key' && privateKey.trim() ? privateKey : undefined,
         passphrase: authType === 'ssh-key' && passphrase ? passphrase : undefined,
         clearPassphrase: authType === 'ssh-key' ? clearPassphrase : false,
+        visibility,
+        allowedUsers: visibility === 'restricted' ? parseList(allowedUsersText) : [],
+        allowedGroups: visibility === 'restricted' ? parseList(allowedGroupsText) : [],
       }
 
       const saved =
@@ -442,6 +461,96 @@ export function CredentialEditorModal({
             </div>
           </div>
         )}
+
+        {/* Per-credential Access Control (ACL) */}
+        <fieldset className="space-y-2.5 border-t hairline pt-4">
+          <legend className="block text-xs font-medium text-ink-300">
+            Access control (who can use this account)
+          </legend>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label
+              className={clsx(
+                'flex items-center gap-2 rounded-lg px-3 py-2 text-xs cursor-pointer border transition-colors',
+                visibility === 'all'
+                  ? 'bg-avocado-500/12 border-avocado-500/50 text-ink-50'
+                  : 'bg-ink-900/60 hairline text-ink-300 hover:bg-ink-800',
+              )}
+            >
+              <input
+                type="radio"
+                name="credVisibility"
+                value="all"
+                checked={visibility === 'all'}
+                onChange={() => setVisibility('all')}
+                className="accent-avocado-500"
+              />
+              <span>All connection managers</span>
+            </label>
+            <label
+              className={clsx(
+                'flex items-center gap-2 rounded-lg px-3 py-2 text-xs cursor-pointer border transition-colors',
+                visibility === 'restricted'
+                  ? 'bg-avocado-500/12 border-avocado-500/50 text-ink-50'
+                  : 'bg-ink-900/60 hairline text-ink-300 hover:bg-ink-800',
+              )}
+            >
+              <input
+                type="radio"
+                name="credVisibility"
+                value="restricted"
+                checked={visibility === 'restricted'}
+                onChange={() => setVisibility('restricted')}
+                className="accent-avocado-500"
+              />
+              <span>Restricted (ACL)</span>
+            </label>
+          </div>
+
+          {visibility === 'restricted' && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-lg bg-ink-950/60 p-3 border hairline">
+              <div>
+                <label
+                  htmlFor="cred-allowed-users"
+                  className="block text-[0.6875rem] font-medium text-ink-300 mb-1"
+                >
+                  Allowed users (comma-separated)
+                </label>
+                <input
+                  id="cred-allowed-users"
+                  name="allowedUsers"
+                  type="text"
+                  autoComplete="off"
+                  value={allowedUsersText}
+                  onChange={(e) => setAllowedUsersText(e.target.value)}
+                  placeholder="alice, bob"
+                  className="field py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="cred-allowed-groups"
+                  className="block text-[0.6875rem] font-medium text-ink-300 mb-1"
+                >
+                  Allowed groups (comma-separated)
+                </label>
+                <input
+                  id="cred-allowed-groups"
+                  name="allowedGroups"
+                  type="text"
+                  autoComplete="off"
+                  value={allowedGroupsText}
+                  onChange={(e) => setAllowedGroupsText(e.target.value)}
+                  placeholder="dba-team, infra-ops"
+                  className="field py-1.5 text-xs font-mono"
+                />
+              </div>
+              <p className="sm:col-span-2 text-[0.6875rem] text-ink-400">
+                System admins and the account creator always retain full access. Allowed users/groups
+                can bind this account to connections but cannot modify or delete it.
+              </p>
+            </div>
+          )}
+        </fieldset>
 
         <div className="flex items-start gap-2.5 rounded-lg bg-ink-900/80 px-3.5 py-2.5 text-xs text-ink-400 border hairline">
           <ShieldIcon className="w-4 h-4 shrink-0 text-avocado-400 mt-0.5" />

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
+import { fetchCustomApiCapabilities } from '../api/customApi'
 import { getEffectivePermissions } from '../api/endpoints'
 import { useSession } from '../auth/useAuth'
 import { AppShell } from '../components/AppShell'
@@ -110,7 +111,15 @@ export function SettingsPage() {
     staleTime: 30_000,
   })
 
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    staleTime: 30_000,
+    retry: false,
+  })
+
   const perms = permsQuery.data
+  const caps = capsQuery.data
   const isAdmin = canAdminDataSource(perms)
   const sys = new Set(perms?.systemPermissions ?? [])
 
@@ -145,15 +154,19 @@ export function SettingsPage() {
 
   const section = SECTION_META[activeTab]
   const isSystemAdmin = sys.has('ADMINISTER')
+  const isSocOperator = isSystemAdmin || Boolean(caps?.isSocOperator)
+  const isAuditor = isSystemAdmin || Boolean(caps?.isAuditor) || isSocOperator
   const canCreateConnections = isSystemAdmin || sys.has('CREATE_CONNECTION')
+  const canViewHistory = isAdmin || isAuditor
+  const canViewAudit = isSystemAdmin || isAuditor
 
   const isTabAllowed =
     activeTab === 'preferences' ||
     activeTab === 'sessions' ||
     (activeTab === 'security' && isSystemAdmin) ||
     (activeTab === 'branding' && isSystemAdmin) ||
-    (activeTab === 'audit' && isSystemAdmin) ||
-    (activeTab === 'history' && isAdmin) ||
+    (activeTab === 'audit' && canViewAudit) ||
+    (activeTab === 'history' && canViewHistory) ||
     (activeTab === 'connections' && canManageConnections) ||
     (activeTab === 'credentials' && canCreateConnections) ||
     (activeTab === 'templates' && canManageConnections) ||
@@ -169,8 +182,8 @@ export function SettingsPage() {
     { id: 'security', label: 'Security', icon: ShieldIcon, visible: isSystemAdmin },
     { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: isSystemAdmin },
     { id: 'sessions', label: 'Sessions', icon: ActivityIcon, visible: true },
-    { id: 'history', label: 'History', icon: HistoryIcon, visible: isAdmin },
-    { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: isSystemAdmin },
+    { id: 'history', label: 'History', icon: HistoryIcon, visible: canViewHistory },
+    { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: canViewAudit },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
     { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canCreateConnections },
     { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
@@ -277,13 +290,19 @@ export function SettingsPage() {
               {activeTab === 'preferences' && <PreferencesTab />}
               {activeTab === 'security' && <SecurityTab isAdmin={isSystemAdmin} />}
               {activeTab === 'branding' && <BrandingTab isAdmin={isSystemAdmin} />}
-              {activeTab === 'history' && <HistoryTab dataSource={dataSource} />}
+              {activeTab === 'history' && (
+                <HistoryTab dataSource={dataSource} useAuditorEndpoint={!isAdmin} />
+              )}
               {activeTab === 'audit' && <AuditLogTab />}
               {activeTab === 'connections' && (
                 <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
               )}
               {activeTab === 'credentials' && (
-                <CredentialsTab dataSource={dataSource} permissions={perms} />
+                <CredentialsTab
+                  dataSource={dataSource}
+                  permissions={perms}
+                  currentUsername={session.username}
+                />
               )}
               {activeTab === 'templates' && (
                 <TemplatesTab dataSource={dataSource} permissions={perms} />

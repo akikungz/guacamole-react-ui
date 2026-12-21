@@ -17,12 +17,56 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{TemplateEditorUser, extract_client_ip},
+    auth::{AuthenticatedUser, TemplateEditorUser, extract_client_ip},
     error::{ApiError, ApiResult},
     models::{CredentialBindingsResponse, SharedCredentialDto, UpsertCredentialRequest},
     routes::audit::record_audit_event,
     state::AppState,
 };
+
+/// Returns true if `user` is allowed to view metadata and bind a Shared Account to connections.
+pub fn user_can_use_credential(
+    user: &AuthenticatedUser,
+    visibility: &str,
+    created_by: Option<&str>,
+    allowed_users: &[String],
+    allowed_groups: &[String],
+) -> bool {
+    if user.is_admin {
+        return true;
+    }
+    if visibility != "restricted" {
+        return true;
+    }
+    if created_by.is_some_and(|owner| owner.eq_ignore_ascii_case(&user.username)) {
+        return true;
+    }
+    if allowed_users
+        .iter()
+        .any(|u| u.eq_ignore_ascii_case(&user.username))
+    {
+        return true;
+    }
+    allowed_groups
+        .iter()
+        .any(|ag| user.groups.iter().any(|ug| ug.eq_ignore_ascii_case(ag)))
+}
+
+/// Returns true if `user` is allowed to edit/rotate/delete a Shared Account.
+/// Restricted accounts can only be modified or deleted by system admins or their creator.
+pub fn user_can_manage_credential(
+    user: &AuthenticatedUser,
+    visibility: &str,
+    created_by: Option<&str>,
+) -> bool {
+    if user.is_admin {
+        return true;
+    }
+    if visibility != "restricted" {
+        return true;
+    }
+    created_by.is_some_and(|owner| owner.eq_ignore_ascii_case(&user.username))
+}
 
 const ENC_PREFIX: &str = "enc:v1:";
 
@@ -110,6 +154,9 @@ struct CredentialSummaryRow {
     has_private_key: bool,
     has_passphrase: bool,
     linked_connections: i64,
+    visibility: String,
+    allowed_users: Vec<String>,
+    allowed_groups: Vec<String>,
     created_by: Option<String>,
     updated_by: Option<String>,
     created_at: DateTime<Utc>,
@@ -129,6 +176,9 @@ impl From<CredentialSummaryRow> for SharedCredentialDto {
             has_private_key: r.has_private_key,
             has_passphrase: r.has_passphrase,
             linked_connections: r.linked_connections,
+            visibility: r.visibility,
+            allowed_users: r.allowed_users,
+            allowed_groups: r.allowed_groups,
             created_by: r.created_by,
             updated_by: r.updated_by,
             created_at: r.created_at.timestamp_millis(),
@@ -147,6 +197,10 @@ struct CredentialSecretRow {
     secret_password: String,
     secret_priv_key: String,
     secret_passphrase: String,
+    visibility: String,
+    allowed_users: Vec<String>,
+    allowed_groups: Vec<String>,
+    created_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -169,10 +223,10 @@ pub struct BindingsQuery {
 }
 
 /// GET /custom-api/credentials
-/// Lists shared account metadata (never returns raw passwords, private keys, or passphrases).
+/// Lists shared account metadata filtered by per-credential ACL (never returns raw secrets).
 pub async fn list_credentials(
     State(state): State<AppState>,
-    TemplateEditorUser(_user): TemplateEditorUser,
+    TemplateEditorUser(user): TemplateEditorUser,
 ) -> ApiResult<Json<Vec<SharedCredentialDto>>> {
     let rows: Vec<CredentialSummaryRow> = sqlx::query_as(
         r#"
@@ -186,6 +240,9 @@ pub async fn list_credentials(
                (c.secret_priv_key <> '') AS has_private_key,
                (c.secret_passphrase <> '') AS has_passphrase,
                COUNT(b.connection_id)::bigint AS linked_connections,
+               c.visibility,
+               c.allowed_users,
+               c.allowed_groups,
                c.created_by,
                c.updated_by,
                c.created_at,
@@ -200,7 +257,21 @@ pub async fn list_credentials(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    let filtered = rows
+        .into_iter()
+        .filter(|r| {
+            user_can_use_credential(
+                &user,
+                &r.visibility,
+                r.created_by.as_deref(),
+                &r.allowed_users,
+                &r.allowed_groups,
+            )
+        })
+        .map(Into::into)
+        .collect();
+
+    Ok(Json(filtered))
 }
 
 /// GET /custom-api/credentials/bindings?dataSource=postgresql
@@ -250,6 +321,9 @@ async fn fetch_credential_summary(
                (c.secret_priv_key <> '') AS has_private_key,
                (c.secret_passphrase <> '') AS has_passphrase,
                COUNT(b.connection_id)::bigint AS linked_connections,
+               c.visibility,
+               c.allowed_users,
+               c.allowed_groups,
                c.created_by,
                c.updated_by,
                c.created_at,
@@ -300,14 +374,19 @@ pub async fn create_credential(
         )
     };
 
+    let visibility = payload.normalized_visibility();
+    let allowed_users = payload.normalized_allowed_users();
+    let allowed_groups = payload.normalized_allowed_groups();
+
     sqlx::query(
         r#"
         INSERT INTO guac_ui_credentials (
             id, name, description, auth_type, username, domain,
             secret_password, secret_priv_key, secret_passphrase,
+            visibility, allowed_users, allowed_groups,
             created_by, updated_by
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
         "#,
     )
     .bind(&id)
@@ -319,6 +398,9 @@ pub async fn create_credential(
     .bind(&enc_pw)
     .bind(&enc_pk)
     .bind(&enc_pp)
+    .bind(&visibility)
+    .bind(&allowed_users)
+    .bind(&allowed_groups)
     .bind(&user.username)
     .execute(&state.db)
     .await?;
@@ -425,7 +507,8 @@ pub async fn update_credential(
     let existing: Option<CredentialSecretRow> = sqlx::query_as(
         r#"
         SELECT id, name, auth_type, username, domain,
-               secret_password, secret_priv_key, secret_passphrase
+               secret_password, secret_priv_key, secret_passphrase,
+               visibility, allowed_users, allowed_groups, created_by
         FROM guac_ui_credentials
         WHERE id = $1
         FOR UPDATE
@@ -437,6 +520,12 @@ pub async fn update_credential(
 
     let existing = existing
         .ok_or_else(|| ApiError::NotFound(format!("Shared account '{id}' not found.")))?;
+
+    if !user_can_manage_credential(&user, &existing.visibility, existing.created_by.as_deref()) {
+        return Err(ApiError::Forbidden(
+            "Only an administrator or the owner can modify this restricted shared account.".into(),
+        ));
+    }
 
     let auth_type = payload.normalized_auth_type();
     let username = payload.username.trim().to_string();
@@ -499,7 +588,8 @@ pub async fn update_credential(
         (String::new(), String::new(), pk, pp)
     };
 
-    // Check and live-sync linked PostgreSQL connections inside the same transaction.
+    // Check and live-sync linked JDBC connections inside the same transaction.
+    let conn_ds = &state.config.connection_data_source;
     let mut synced_count = 0usize;
     if has_guacamole_connection_table(&mut tx).await? {
         let linked: Vec<(i32, String)> = sqlx::query_as(
@@ -509,10 +599,11 @@ pub async fn update_credential(
             JOIN guacamole_connection gc
               ON gc.connection_id::text = b.connection_id
             WHERE b.credential_id = $1
-              AND b.data_source = 'postgresql'
+              AND b.data_source = $2
             "#,
         )
         .bind(&id)
+        .bind(conn_ds)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -552,6 +643,10 @@ pub async fn update_credential(
     let enc_pk = encrypt_secret(key, &final_pk)?;
     let enc_pp = encrypt_secret(key, &final_pp)?;
 
+    let visibility = payload.normalized_visibility();
+    let allowed_users = payload.normalized_allowed_users();
+    let allowed_groups = payload.normalized_allowed_groups();
+
     sqlx::query(
         r#"
         UPDATE guac_ui_credentials
@@ -563,7 +658,10 @@ pub async fn update_credential(
             secret_password   = $7,
             secret_priv_key   = $8,
             secret_passphrase = $9,
-            updated_by        = $10,
+            visibility        = $10,
+            allowed_users     = $11,
+            allowed_groups    = $12,
+            updated_by        = $13,
             updated_at        = NOW()
         WHERE id = $1
         "#,
@@ -577,6 +675,9 @@ pub async fn update_credential(
     .bind(&enc_pw)
     .bind(&enc_pk)
     .bind(&enc_pp)
+    .bind(&visibility)
+    .bind(&allowed_users)
+    .bind(&allowed_groups)
     .bind(&user.username)
     .execute(&mut *tx)
     .await?;
@@ -616,19 +717,26 @@ pub async fn delete_credential(
 ) -> ApiResult<StatusCode> {
     let mut tx = state.db.begin().await?;
 
-    let existing_name: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM guac_ui_credentials WHERE id = $1 FOR UPDATE",
+    let existing: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT name, visibility, created_by FROM guac_ui_credentials WHERE id = $1 FOR UPDATE",
     )
     .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(cred_name) = existing_name else {
+    let Some((cred_name, visibility, created_by)) = existing else {
         return Err(ApiError::NotFound(format!(
             "Shared account '{id}' not found."
         )));
     };
 
+    if !user_can_manage_credential(&user, &visibility, created_by.as_deref()) {
+        return Err(ApiError::Forbidden(
+            "Only an administrator or the owner can delete this restricted shared account.".into(),
+        ));
+    }
+
+    let conn_ds = &state.config.connection_data_source;
     let mut unlinked_count = 0usize;
     if has_guacamole_connection_table(&mut tx).await? {
         let linked_ids: Vec<(i32,)> = sqlx::query_as(
@@ -638,10 +746,11 @@ pub async fn delete_credential(
             JOIN guacamole_connection gc
               ON gc.connection_id::text = b.connection_id
             WHERE b.credential_id = $1
-              AND b.data_source = 'postgresql'
+              AND b.data_source = $2
             "#,
         )
         .bind(&id)
+        .bind(conn_ds)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -688,15 +797,17 @@ pub async fn delete_credential(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Resolve and decrypt a shared account by ID for server-side injection into Guacamole connection payloads.
-pub async fn resolve_shared_credential(
+/// Resolve and decrypt a shared account by ID after enforcing per-credential ACL for `caller`.
+pub async fn resolve_shared_credential_for_user(
     state: &AppState,
     id: &str,
+    caller: &AuthenticatedUser,
 ) -> Result<ResolvedSharedCredential, ApiError> {
     let row: Option<CredentialSecretRow> = sqlx::query_as(
         r#"
         SELECT id, name, auth_type, username, domain,
-               secret_password, secret_priv_key, secret_passphrase
+               secret_password, secret_priv_key, secret_passphrase,
+               visibility, allowed_users, allowed_groups, created_by
         FROM guac_ui_credentials
         WHERE id = $1
         "#,
@@ -710,6 +821,18 @@ pub async fn resolve_shared_credential(
             "Selected shared account '{id}' no longer exists."
         ))
     })?;
+
+    if !user_can_use_credential(
+        caller,
+        &row.visibility,
+        row.created_by.as_deref(),
+        &row.allowed_users,
+        &row.allowed_groups,
+    ) {
+        return Err(ApiError::Forbidden(
+            "You do not have permission to use this restricted shared account.".into(),
+        ));
+    }
 
     let key = &state.config.vault_key;
     Ok(ResolvedSharedCredential {
@@ -932,5 +1055,83 @@ mod tests {
         assert_eq!(rdp_params["username"], "svc-bastion");
         assert_eq!(rdp_params["password"], "WinPassword!");
         assert_eq!(rdp_params["domain"], "CORP");
+    }
+
+    #[test]
+    fn enforces_per_credential_acl_for_use_and_manage() {
+        let admin = AuthenticatedUser {
+            username: "guacadmin".into(),
+            data_source: "postgresql".into(),
+            is_admin: true,
+            is_auditor: true,
+            is_soc_operator: true,
+            can_manage_templates: true,
+            is_anonymous: false,
+            groups: vec![],
+        };
+        let owner = AuthenticatedUser {
+            username: "alice".into(),
+            data_source: "postgresql".into(),
+            is_admin: false,
+            is_auditor: false,
+            is_soc_operator: false,
+            can_manage_templates: true,
+            is_anonymous: false,
+            groups: vec!["infra-ops".into()],
+        };
+        let allowed_by_group = AuthenticatedUser {
+            username: "bob".into(),
+            data_source: "postgresql".into(),
+            is_admin: false,
+            is_auditor: false,
+            is_soc_operator: false,
+            can_manage_templates: true,
+            is_anonymous: false,
+            groups: vec!["dba-team".into()],
+        };
+        let outsider = AuthenticatedUser {
+            username: "eve".into(),
+            data_source: "postgresql".into(),
+            is_admin: false,
+            is_auditor: false,
+            is_soc_operator: false,
+            can_manage_templates: true,
+            is_anonymous: false,
+            groups: vec!["dev".into()],
+        };
+
+        let users = vec!["carol".to_string()];
+        let groups = vec!["DBA-TEAM".to_string()];
+
+        assert!(user_can_use_credential(&admin, "restricted", Some("alice"), &users, &groups));
+        assert!(user_can_use_credential(&owner, "restricted", Some("alice"), &users, &groups));
+        assert!(user_can_use_credential(
+            &allowed_by_group,
+            "restricted",
+            Some("alice"),
+            &users,
+            &groups
+        ));
+        assert!(!user_can_use_credential(
+            &outsider,
+            "restricted",
+            Some("alice"),
+            &users,
+            &groups
+        ));
+
+        // Only admin or creator can modify/delete a restricted credential
+        assert!(user_can_manage_credential(&admin, "restricted", Some("alice")));
+        assert!(user_can_manage_credential(&owner, "restricted", Some("alice")));
+        assert!(!user_can_manage_credential(
+            &allowed_by_group,
+            "restricted",
+            Some("alice")
+        ));
+        assert!(!user_can_manage_credential(&outsider, "restricted", Some("alice")));
+
+        // Unrestricted ('all') remains usable & manageable by any template editor
+        assert!(user_can_use_credential(&outsider, "all", Some("alice"), &[], &[]));
+        assert!(user_can_manage_credential(&outsider, "all", Some("alice")));
     }
 }

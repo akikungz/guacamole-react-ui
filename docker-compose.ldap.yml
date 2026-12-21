@@ -1,0 +1,29 @@
+# Optional LDAP / Active Directory Authentication Overlay for Guacamole Bastion.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.ldap.yml up -d
+#
+# Notes:
+#   - PostgreSQL remains enabled so connections, groups, RBAC roles (Auditor / SOC),
+#     and a local break-glass admin account continue to work if LDAP is unreachable.
+#   - Create matching User Groups in Bastion (e.g. `bastion-auditors`, `bastion-soc`)
+#     that mirror your AD/LDAP group CNs so RBAC applies automatically on sign-in.
+
+services:
+  guacamole:
+    environment:
+      LDAP_ENABLED: "true"
+      LDAP_HOSTNAME: ${LDAP_HOSTNAME:-ldap.corp.local}
+      LDAP_PORT: ${LDAP_PORT:-636}
+      LDAP_ENCRYPTION_METHOD: ${LDAP_ENCRYPTION_METHOD:-ssl}
+      LDAP_USER_BASE_DN: ${LDAP_USER_BASE_DN:-ou=users,dc=corp,dc=local}
+      LDAP_GROUP_BASE_DN: ${LDAP_GROUP_BASE_DN:-ou=groups,dc=corp,dc=local}
+      LDAP_SEARCH_BIND_DN: ${LDAP_SEARCH_BIND_DN:-cn=svc-guacamole,ou=service-accounts,dc=corp,dc=local}
+      LDAP_SEARCH_BIND_PASSWORD: ${LDAP_SEARCH_BIND_PASSWORD:-}
+      LDAP_USERNAME_ATTRIBUTE: ${LDAP_USERNAME_ATTRIBUTE:-sAMAccountName}
+      LDAP_GROUP_NAME_ATTRIBUTE: ${LDAP_GROUP_NAME_ATTRIBUTE:-cn}
+      LDAP_MEMBER_ATTRIBUTE: ${LDAP_MEMBER_ATTRIBUTE:-member}
+      LDAP_USER_SEARCH_FILTER: ${LDAP_USER_SEARCH_FILTER:-(objectClass=user)}
+      # Automatically map directory users into PostgreSQL while keeping local break-glass admin.
+      POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
+      EXTENSION_PRIORITY: "ldap, postgresql"

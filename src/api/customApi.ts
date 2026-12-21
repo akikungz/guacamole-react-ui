@@ -86,7 +86,11 @@ export interface CustomApiCapabilities {
   username: string
   dataSource: string
   isAdmin: boolean
+  isAuditor?: boolean
+  isSocOperator?: boolean
   canManageTemplates: boolean
+  isAnonymous?: boolean
+  groups?: string[]
 }
 
 export function fetchCustomApiCapabilities(): Promise<CustomApiCapabilities> {
@@ -339,6 +343,7 @@ export function postSessionKeepalive(): Promise<{ ok: boolean; refreshedTunnels:
 export const CREDENTIAL_SENTINEL_PARAM = '__credential_id'
 
 export type SharedCredentialAuthType = 'password' | 'ssh-key'
+export type SharedCredentialVisibility = 'all' | 'restricted'
 
 export interface SharedCredential {
   id: string
@@ -351,6 +356,9 @@ export interface SharedCredential {
   hasPrivateKey: boolean
   hasPassphrase: boolean
   linkedConnections: number
+  visibility: SharedCredentialVisibility
+  allowedUsers: string[]
+  allowedGroups: string[]
   createdBy?: string | null
   updatedBy?: string | null
   createdAt: number
@@ -367,6 +375,9 @@ export interface UpsertCredentialInput {
   privateKey?: string
   passphrase?: string
   clearPassphrase?: boolean
+  visibility?: SharedCredentialVisibility
+  allowedUsers?: string[]
+  allowedGroups?: string[]
 }
 
 export function isCredentialCompatibleWithProtocol(
@@ -412,4 +423,51 @@ export function putSharedCredential(
 
 export function deleteSharedCredential(id: string): Promise<void> {
   return customRequest<void>(`credentials/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+// ---- Auditor Read-Only History & Recording Playback -------------------------
+
+export function fetchAuditorHistory(options?: {
+  search?: string
+  order?: 'startDate' | '-startDate'
+  limit?: number
+}): Promise<import('./types').ConnectionHistoryEntry[]> {
+  const qs = new URLSearchParams()
+  if (options?.search?.trim()) qs.set('search', options.search.trim())
+  if (options?.order) qs.set('order', options.order)
+  if (options?.limit) qs.set('limit', String(options.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return customRequest<import('./types').ConnectionHistoryEntry[]>(`history/connections${suffix}`)
+}
+
+export function auditorRecordingLogUrl(historyIdentifier: string, logName: string): string {
+  return customApiUrl(
+    `history/connections/${encodeURIComponent(historyIdentifier)}/logs/${encodeURIComponent(logName)}`,
+  )
+}
+
+// ---- SOC Operator Active Session Management ---------------------------------
+
+export interface SocActiveSession {
+  sessionId: string
+  dataSource: string
+  targetType: string
+  targetId: string
+  connectionName: string
+  protocol: string
+  username: string
+  remoteHost: string
+  startDate: number
+  idleSeconds: number
+}
+
+export function fetchSocSessions(): Promise<SocActiveSession[]> {
+  return customRequest<SocActiveSession[]>('soc/sessions')
+}
+
+export function terminateSocSession(sessionId: string, reason?: string): Promise<{ ok: boolean; sessionId: string }> {
+  return customRequest<{ ok: boolean; sessionId: string }>(
+    `soc/sessions/${encodeURIComponent(sessionId)}/terminate`,
+    { method: 'POST', json: { reason: reason?.trim() ?? '' } },
+  )
 }

@@ -29,9 +29,11 @@ import { formatDateTime } from '../../lib/format'
 export function CredentialsTab({
   dataSource,
   permissions,
+  currentUsername = '',
 }: {
   dataSource: string
   permissions?: Permissions
+  currentUsername?: string
 }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
@@ -45,7 +47,8 @@ export function CredentialsTab({
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const sys = new Set(permissions?.systemPermissions ?? [])
-  const canEdit = sys.has('ADMINISTER') || sys.has('CREATE_CONNECTION')
+  const isSystemAdmin = sys.has('ADMINISTER')
+  const canEdit = isSystemAdmin || sys.has('CREATE_CONNECTION')
 
   const credsQuery = useQuery({
     queryKey: ['shared-credentials'],
@@ -306,6 +309,15 @@ export function CredentialsTab({
                       {cred.linkedConnections}{' '}
                       {cred.linkedConnections === 1 ? 'connection' : 'connections'}
                     </span>
+                    {cred.visibility === 'restricted' && (
+                      <span
+                        title={`Restricted ACL · Users: ${cred.allowedUsers.join(', ') || 'none'} · Groups: ${cred.allowedGroups.join(', ') || 'none'}`}
+                        className="inline-flex items-center gap-1 rounded-md bg-warn-900/70 px-2 py-1 text-[0.6875rem] font-medium text-warn-400 ring-1 ring-inset ring-warn-400/25"
+                      >
+                        <ShieldIcon className="w-3 h-3" />
+                        Restricted ACL
+                      </span>
+                    )}
                   </div>
 
                   <div className="text-[0.6875rem] text-ink-500">
@@ -327,7 +339,11 @@ export function CredentialsTab({
                     )}
                   </div>
 
-                  {canEdit && (
+                  {canEdit &&
+                    (isSystemAdmin ||
+                      cred.visibility !== 'restricted' ||
+                      (Boolean(currentUsername) &&
+                        cred.createdBy?.toLowerCase() === currentUsername.toLowerCase())) && (
                     <div className="flex items-center gap-1">
                       {!confirming ? (
                         <>

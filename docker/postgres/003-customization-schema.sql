@@ -163,6 +163,10 @@ CREATE TABLE IF NOT EXISTS guac_ui_credentials (
     secret_password   TEXT        NOT NULL DEFAULT '',
     secret_priv_key   TEXT        NOT NULL DEFAULT '',
     secret_passphrase TEXT        NOT NULL DEFAULT '',
+    visibility        VARCHAR(16) NOT NULL DEFAULT 'all'
+                      CHECK (visibility IN ('all', 'restricted')),
+    allowed_users     TEXT[]      NOT NULL DEFAULT '{}'::text[],
+    allowed_groups    TEXT[]      NOT NULL DEFAULT '{}'::text[],
     created_by        TEXT,
     updated_by        TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -183,3 +187,15 @@ CREATE TABLE IF NOT EXISTS guac_ui_connection_credentials (
 
 CREATE INDEX IF NOT EXISTS idx_guac_ui_conn_creds_cred_id
     ON guac_ui_connection_credentials (credential_id);
+
+CREATE TABLE IF NOT EXISTS guac_ui_history_recordings (
+    data_source TEXT        NOT NULL,
+    history_id  TEXT        NOT NULL,
+    uuid        TEXT        NOT NULL,
+    log_name    TEXT        NOT NULL DEFAULT 'recording',
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (data_source, history_id, log_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_guac_ui_history_recordings_uuid
+    ON guac_ui_history_recordings (uuid);

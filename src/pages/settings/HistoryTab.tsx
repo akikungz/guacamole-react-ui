@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
+import { auditorRecordingLogUrl, fetchAuditorHistory } from '../../api/customApi'
 import { getGlobalHistory, recordingLogUrl } from '../../api/endpoints'
 import type { ConnectionHistoryEntry } from '../../api/types'
 import { currentToken } from '../../api/http'
@@ -36,7 +37,13 @@ function downloadHistoryCsv(entries: ConnectionHistoryEntry[], dataSource: strin
   URL.revokeObjectURL(url)
 }
 
-export function HistoryTab({ dataSource }: { dataSource: string }) {
+export function HistoryTab({
+  dataSource,
+  useAuditorEndpoint = false,
+}: {
+  dataSource: string
+  useAuditorEndpoint?: boolean
+}) {
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [sortField, setSortField] = useState<SortField>('startDate')
@@ -53,8 +60,14 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
     .filter(Boolean)
 
   const query = useQuery({
-    queryKey: ['history', dataSource, appliedSearch, serverOrder],
-    queryFn: () => getGlobalHistory(dataSource, { contains, order: [serverOrder] }),
+    queryKey: ['history', dataSource, appliedSearch, serverOrder, useAuditorEndpoint],
+    queryFn: () =>
+      useAuditorEndpoint
+        ? fetchAuditorHistory({
+            search: appliedSearch.trim() || undefined,
+            order: serverOrder,
+          })
+        : getGlobalHistory(dataSource, { contains, order: [serverOrder] }),
   })
 
   const entries = useMemo(() => {
@@ -212,7 +225,7 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
                               log.type === 'GUACAMOLE_SESSION_RECORDING' && entry.identifier ? (
                                 <Link
                                   key={name}
-                                  to={`/settings/${encodeURIComponent(dataSource)}/recording/${encodeURIComponent(entry.identifier)}/${encodeURIComponent(name)}`}
+                                  to={`/settings/${encodeURIComponent(dataSource)}/recording/${encodeURIComponent(entry.identifier)}/${encodeURIComponent(name)}${useAuditorEndpoint ? '?mode=auditor' : ''}`}
                                   className="inline-flex items-center gap-1 rounded-md bg-avocado-500/15 px-2 py-1 text-[0.6875rem] font-medium text-avocado-300 ring-1 ring-avocado-500/30 hover:bg-avocado-500/25"
                                 >
                                   <FilmIcon className="w-3 h-3" />
@@ -221,7 +234,7 @@ export function HistoryTab({ dataSource }: { dataSource: string }) {
                               ) : entry.identifier ? (
                                 <a
                                   key={name}
-                                  href={`${recordingLogUrl(dataSource, entry.identifier, name)}?token=${encodeURIComponent(currentToken() ?? '')}`}
+                                  href={`${useAuditorEndpoint ? auditorRecordingLogUrl(entry.identifier, name) : recordingLogUrl(dataSource, entry.identifier, name)}?token=${encodeURIComponent(currentToken() ?? '')}`}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="inline-flex items-center gap-1 rounded-md bg-ink-800 px-2 py-1 text-[0.6875rem] text-ink-200 hover:bg-ink-700"

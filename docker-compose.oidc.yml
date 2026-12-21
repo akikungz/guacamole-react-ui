@@ -1,0 +1,25 @@
+# Optional OIDC / SSO Authentication Overlay (Entra ID, Okta, Keycloak) for Guacamole Bastion.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
+#
+# Notes:
+#   - Configure your IdP to include a `groups` claim matching Bastion role groups
+#     (e.g. `bastion-auditors`, `bastion-soc`) and enforce MFA at the IdP level.
+#   - Keep a local break-glass PostgreSQL admin account disabled or stored safely in a vault
+#     for emergency access when SSO is unavailable.
+
+services:
+  guacamole:
+    environment:
+      OPENID_ENABLED: "true"
+      OPENID_AUTHORIZATION_ENDPOINT: ${OPENID_AUTHORIZATION_ENDPOINT:-}
+      OPENID_JWKS_ENDPOINT: ${OPENID_JWKS_ENDPOINT:-}
+      OPENID_ISSUER: ${OPENID_ISSUER:-}
+      OPENID_CLIENT_ID: ${OPENID_CLIENT_ID:-}
+      OPENID_REDIRECT_URI: ${OPENID_REDIRECT_URI:-https://bastion.corp.local/}
+      OPENID_USERNAME_CLAIM_TYPE: ${OPENID_USERNAME_CLAIM_TYPE:-preferred_username}
+      OPENID_GROUPS_CLAIM_TYPE: ${OPENID_GROUPS_CLAIM_TYPE:-groups}
+      OPENID_SCOPE: ${OPENID_SCOPE:-openid email profile groups}
+      POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
+      EXTENSION_PRIORITY: "openid, postgresql"

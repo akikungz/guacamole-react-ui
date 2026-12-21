@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
+import { fetchCustomApiCapabilities } from '../api/customApi'
 import {
   changePassword,
   getActiveConnections,
@@ -151,6 +152,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     staleTime: 30_000,
   })
 
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    staleTime: 30_000,
+    retry: false,
+  })
+
   // Lightweight live session count badge for sidebar.
   const activeCountQuery = useQuery({
     queryKey: ['sidebar-active-count', session.availableDataSources],
@@ -169,9 +177,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   })
 
   const perms = permsQuery.data
+  const caps = capsQuery.data
   const isAdmin = canAdminDataSource(perms)
   const sys = new Set(perms?.systemPermissions ?? [])
   const isSystemAdmin = sys.has('ADMINISTER')
+  const isSocOperator = isSystemAdmin || Boolean(caps?.isSocOperator)
+  const isAuditor = isSystemAdmin || Boolean(caps?.isAuditor) || isSocOperator
 
   const canManageUsers =
     isSystemAdmin ||
@@ -202,10 +213,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   ]
 
   const adminItems: NavItem[] = [
-    ...(isAdmin
+    ...(isAdmin || isAuditor
       ? [{ to: `/settings/${encodedDs}/history`, label: 'Session History', icon: HistoryIcon }]
       : []),
-    ...(isSystemAdmin
+    ...(isSystemAdmin || isAuditor
       ? [{ to: `/settings/${encodedDs}/audit`, label: 'Audit Log', icon: FileTextIcon }]
       : []),
     ...(canManageConnections
@@ -428,7 +439,15 @@ export function AppShell({ children }: { children: ReactNode }) {
               />
               <div className="min-w-0">
                 <div className="truncate text-[0.6875rem] font-medium text-ink-200">
-                  {isSystemAdmin ? 'System Admin' : isAdmin ? 'Administrator' : 'Standard User'}
+                  {isSystemAdmin
+                    ? 'System Admin'
+                    : isSocOperator
+                      ? 'SOC Operator'
+                      : isAuditor
+                        ? 'Auditor (Read-only)'
+                        : isAdmin
+                          ? 'Administrator'
+                          : 'Standard User'}
                 </div>
                 <div className="truncate font-mono text-[0.625rem] text-ink-500">
                   {session.dataSource}

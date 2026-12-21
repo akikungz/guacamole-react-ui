@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AdminUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
+    auth::{AuditorUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
     config::Config,
     error::ApiResult,
     models::{
@@ -224,10 +224,10 @@ fn normalize_filters(params: &AuditQueryParams) -> NormalizedFilters {
     }
 }
 
-/// GET /custom-api/audit/events (admin only, paginated with date range & total count)
+/// GET /custom-api/audit/events (auditor/soc/admin, paginated with date range & total count)
 pub async fn list_audit_events(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AuditorUser(_user): AuditorUser,
     Query(params): Query<AuditQueryParams>,
 ) -> ApiResult<Json<AuditEventPageDto>> {
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
@@ -467,10 +467,10 @@ pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
     }
 }
 
-/// GET /custom-api/audit/verify (admin only)
+/// GET /custom-api/audit/verify (auditor/soc/admin)
 pub async fn verify_audit_chain(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AuditorUser(_user): AuditorUser,
 ) -> ApiResult<Json<AuditVerifyResponse>> {
     let rows: Vec<VerifyAuditRow> = sqlx::query_as(
         r#"
@@ -508,10 +508,10 @@ pub fn escape_csv_cell(value: &str) -> String {
     }
 }
 
-/// GET /custom-api/audit/export.csv (admin only, full filtered CSV with formula-injection protection)
+/// GET /custom-api/audit/export.csv (auditor/soc/admin, full filtered CSV with formula-injection protection)
 pub async fn export_audit_csv(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AuditorUser(_user): AuditorUser,
     Query(params): Query<AuditQueryParams>,
 ) -> ApiResult<impl IntoResponse> {
     let f = normalize_filters(&params);
