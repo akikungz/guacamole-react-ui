@@ -1,0 +1,16 @@
+<!--
+  Custom Wazuh decoder for Guacamole Bastion Gateway (custom-api) RFC 5424 syslog events.
+  Matches the format emitted by `emit_structured_and_siem()` in api-server/src/routes/audit.rs:
+    <134>1 2026-12-21T09:00:00Z guacamole-bastion custom-api - EVENT_TYPE [bastion@0 seq="1" actor="alice" ip="10.0.0.5" target="prod-ssh" hash="abc..."] reason text
+-->
+
+<decoder name="guacamole-bastion">
+  <program_name>custom-api</program_name>
+  <prematch>\[bastion@0 </prematch>
+</decoder>
+
+<decoder name="guacamole-bastion-fields">
+  <parent>guacamole-bastion</parent>
+  <regex type="pcre2">([A-Z_]+) \[bastion@0 seq="(\d+)" actor="([^"]*)" ip="([^"]*)" target="([^"]*)" hash="([a-f0-9]+)"\]\s*(.*)$</regex>
+  <order>bastion.event_type, bastion.seq, dstuser, srcip, bastion.target, bastion.event_hash, bastion.reason</order>
+</decoder>

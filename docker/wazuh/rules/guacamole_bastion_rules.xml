@@ -1,0 +1,111 @@
+<!--
+  Custom Wazuh detection & compliance rules for Guacamole Bastion Gateway.
+  Rule ID range: 100500 - 100599
+-->
+
+<group name="guacamole_bastion,pam,">
+
+  <rule id="100500" level="0">
+    <decoded_as>guacamole-bastion</decoded_as>
+    <description>Guacamole Bastion audit event.</description>
+  </rule>
+
+  <rule id="100501" level="3">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^AUTH_LOGIN_SUCCESS$</field>
+    <description>Guacamole Bastion: user $(dstuser) signed in from $(srcip).</description>
+    <group>authentication_success,gdpr_IV_32.2,pci_dss_10.2.5,</group>
+  </rule>
+
+  <rule id="100502" level="5">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^AUTH_LOGIN_FAILED$</field>
+    <description>Guacamole Bastion: failed login attempt for $(dstuser) from $(srcip).</description>
+    <group>authentication_failed,gdpr_IV_35.7.d,pci_dss_10.2.4,</group>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+  </rule>
+
+  <rule id="100503" level="10" frequency="5" timeframe="60">
+    <if_matched_sid>100502</if_matched_sid>
+    <same_source_ip />
+    <description>Guacamole Bastion: multiple failed login attempts (possible brute-force) from $(srcip).</description>
+    <group>authentication_failures,brute_force,pci_dss_11.4,</group>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+  </rule>
+
+  <rule id="100504" level="3">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^AUTH_LOGOUT$</field>
+    <description>Guacamole Bastion: user $(dstuser) signed out.</description>
+  </rule>
+
+  <rule id="100505" level="3">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^SESSION_(STARTED|JOINED|ACCESS)$</field>
+    <description>Guacamole Bastion: $(dstuser) initiated/accessed session $(bastion.target) ($(bastion.reason)).</description>
+    <group>session_access,pci_dss_10.2.1,</group>
+  </rule>
+
+  <rule id="100506" level="8">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^SESSION_ACCESS_DENIED$</field>
+    <description>Guacamole Bastion: blocked tunnel attempt by $(dstuser) to $(bastion.target) without access grant.</description>
+    <group>access_control,pci_dss_10.2.4,</group>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+  </rule>
+
+  <rule id="100507" level="6">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^SESSION_TERMINATED$</field>
+    <description>Guacamole Bastion: active session $(bastion.target) force-terminated by $(dstuser) ($(bastion.reason)).</description>
+    <group>soc_action,pci_dss_10.2.2,</group>
+  </rule>
+
+  <rule id="100508" level="4">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^SESSION_IDLE_TIMEOUT$</field>
+    <description>Guacamole Bastion: session $(bastion.target) closed due to inactivity (user: $(dstuser)).</description>
+  </rule>
+
+  <rule id="100509" level="5">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^FILE_(UPLOADED|DOWNLOADED)$</field>
+    <description>Guacamole Bastion: file transfer $(bastion.event_type) by $(dstuser) — $(bastion.target).</description>
+    <group>file_transfer,dlp,pci_dss_10.2.1,</group>
+  </rule>
+
+  <rule id="100510" level="5">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^RECORDING_VIEWED$</field>
+    <description>Guacamole Bastion: $(dstuser) viewed session recording $(bastion.target).</description>
+    <group>audit_playback,pci_dss_10.2.3,</group>
+  </rule>
+
+  <rule id="100511" level="7">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^CREDENTIAL_(CREATED|UPDATED|DELETED)$</field>
+    <description>Guacamole Bastion Vault: $(bastion.event_type) on shared account $(bastion.target) by $(dstuser).</description>
+    <group>credential_vault,pci_dss_10.2.5,</group>
+  </rule>
+
+  <rule id="100512" level="8">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^(POLICY_UPDATED|POLICY_RESET|BRANDING_UPDATED)$</field>
+    <description>Guacamole Bastion Governance: $(bastion.event_type) by $(dstuser) ($(bastion.reason)).</description>
+    <group>policy_change,pci_dss_10.2.7,</group>
+  </rule>
+
+  <rule id="100513" level="7">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^(USER_CREATED|USER_UPDATED|USER_DELETED|USER_PASSWORD_CHANGED|PERMISSIONS_UPDATED|GROUP_MEMBERSHIP_UPDATED)$</field>
+    <description>Guacamole Bastion IAM: $(bastion.event_type) on $(bastion.target) by $(dstuser).</description>
+    <group>iam_change,pci_dss_10.2.5,</group>
+  </rule>
+
+</group>

@@ -1,0 +1,50 @@
+# Optional Wazuh SIEM Integration Overlay for Guacamole Bastion.
+#
+# Mode A — Forward to an existing external Wazuh Manager (recommended on low-disk/RAM hosts):
+#   AUDIT_SYSLOG_ADDR=wazuh.corp.local:514 docker compose -f docker-compose.yml -f docker-compose.wazuh.yml up -d
+#   Then copy ./docker/wazuh/decoders/guacamole_bastion_decoders.xml -> /var/ossec/etc/decoders/
+#   and ./docker/wazuh/rules/guacamole_bastion_rules.xml -> /var/ossec/etc/rules/ on the Wazuh Manager
+#   and enable `<remote><connection>syslog</connection><port>514</port><protocol>udp</protocol></remote>`.
+#
+# Mode B — Run a lightweight Wazuh Manager container locally (requires >= 10 GB free disk & >= 4 GB RAM):
+#   docker compose -f docker-compose.yml -f docker-compose.wazuh.yml --profile wazuh up -d
+
+services:
+  custom-api:
+    environment:
+      AUDIT_SYSLOG_ADDR: ${AUDIT_SYSLOG_ADDR:-wazuh-manager:514}
+
+  wazuh-manager:
+    profiles: ["wazuh"]
+    image: wazuh/wazuh-manager:${WAZUH_VERSION:-4.9.2}
+    hostname: wazuh-manager
+    restart: unless-stopped
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    ports:
+      - "${WAZUH_API_PORT:-55000}:55000"
+      - "${WAZUH_SYSLOG_PORT:-514}:514/udp"
+    environment:
+      INDEXER_URL: ${WAZUH_INDEXER_URL:-}
+      INDEXER_USERNAME: ${WAZUH_INDEXER_USERNAME:-admin}
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-}
+      API_USERNAME: ${WAZUH_API_USERNAME:-wazuh-wui}
+      API_PASSWORD: ${WAZUH_API_PASSWORD:-}
+    volumes:
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - ./docker/wazuh/decoders/guacamole_bastion_decoders.xml:/var/ossec/etc/decoders/guacamole_bastion_decoders.xml:ro
+      - ./docker/wazuh/rules/guacamole_bastion_rules.xml:/var/ossec/etc/rules/guacamole_bastion_rules.xml:ro
+    networks:
+      - default
+
+volumes:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:

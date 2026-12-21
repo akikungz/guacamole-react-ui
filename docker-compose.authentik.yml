@@ -1,0 +1,114 @@
+# Optional Authentik OIDC / SSO Integration Overlay for Guacamole Bastion.
+#
+# Mode A — Connect to an existing external Authentik instance (recommended on low-disk/RAM hosts):
+#   docker compose -f docker-compose.yml -f docker-compose.authentik.yml up -d
+#
+# Mode B — Run Authentik locally alongside Guacamole (requires >= 5 GB free disk & >= 4 GB RAM):
+#   docker compose -f docker-compose.yml -f docker-compose.authentik.yml --profile authentik up -d
+#
+# Apply ./docker/authentik/guacamole-bastion-blueprint.yaml in Authentik to create
+# the OIDC provider, application, and RBAC groups (bastion-admins, bastion-auditors, bastion-soc).
+
+services:
+  guacamole:
+    environment:
+      OPENID_ENABLED: "true"
+      OPENID_AUTHORIZATION_ENDPOINT: ${AUTHENTIK_PUBLIC_URL:-https://auth.corp.local}/application/o/authorize/
+      OPENID_JWKS_ENDPOINT: ${AUTHENTIK_INTERNAL_URL:-http://authentik-server:9000}/application/o/${AUTHENTIK_APP_SLUG:-guacamole-bastion}/jwks/
+      OPENID_ISSUER: ${AUTHENTIK_PUBLIC_URL:-https://auth.corp.local}/application/o/${AUTHENTIK_APP_SLUG:-guacamole-bastion}/
+      OPENID_CLIENT_ID: ${AUTHENTIK_CLIENT_ID:-guacamole-bastion}
+      OPENID_REDIRECT_URI: ${OPENID_REDIRECT_URI:-https://bastion.corp.local/}
+      OPENID_USERNAME_CLAIM_TYPE: preferred_username
+      OPENID_GROUPS_CLAIM_TYPE: groups
+      OPENID_SCOPE: "openid email profile groups"
+      POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
+      # Keep postgresql as fallback for emergency break-glass local admin access.
+      EXTENSION_PRIORITY: "openid, postgresql"
+
+  authentik-postgres:
+    profiles: ["authentik"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AUTHENTIK_PG_DB:-authentik}
+      POSTGRES_USER: ${AUTHENTIK_PG_USER:-authentik}
+      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASSWORD:-change_me_authentik_pg_password}
+    volumes:
+      - authentik_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AUTHENTIK_PG_USER:-authentik} -d ${AUTHENTIK_PG_DB:-authentik}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend_internal
+
+  authentik-redis:
+    profiles: ["authentik"]
+    image: redis:7-alpine
+    command: --save 60 1 --loglevel warning
+    restart: unless-stopped
+    volumes:
+      - authentik_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend_internal
+
+  authentik-server:
+    profiles: ["authentik"]
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION:-2024.10.3}
+    command: server
+    restart: unless-stopped
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-}
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_POSTGRESQL__HOST: authentik-postgres
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:-change_me_authentik_pg_password}
+    ports:
+      - "${AUTHENTIK_HTTP_PORT:-9000}:9000"
+      - "${AUTHENTIK_HTTPS_PORT:-9443}:9443"
+    volumes:
+      - authentik_media:/media
+      - ./docker/authentik:/blueprints/custom:ro
+    depends_on:
+      authentik-postgres:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_healthy
+    networks:
+      - default
+      - backend_internal
+
+  authentik-worker:
+    profiles: ["authentik"]
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION:-2024.10.3}
+    command: worker
+    restart: unless-stopped
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-}
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_POSTGRESQL__HOST: authentik-postgres
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:-change_me_authentik_pg_password}
+    volumes:
+      - authentik_media:/media
+      - ./docker/authentik:/blueprints/custom:ro
+    depends_on:
+      authentik-postgres:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_healthy
+    networks:
+      - backend_internal
+
+volumes:
+  authentik_pgdata:
+  authentik_redis:
+  authentik_media:
