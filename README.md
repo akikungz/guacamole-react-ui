@@ -2,6 +2,22 @@
 
 A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust Bastion Enforcement & Audit Gateway** replacing Apache Guacamole's legacy AngularJS web interface. All REST API calls (`/api/*`), WebSocket/HTTP tunnels (`/websocket-tunnel`, `/tunnel`), and bastion customizations (`/custom-api/*`) are routed through `custom-api`, while Apache Guacamole itself remains isolated on internal Docker networks (legacy `/guacamole` returns `404`).
 
+## Screenshots
+
+![Enterprise Login](docs/screenshots/login.png)
+
+| Access Justification Gate | Live SSH Session & Watermark |
+| --- | --- |
+| ![Access Justification Gate](docs/screenshots/justification-gate.png) | ![Live SSH Session](docs/screenshots/live-ssh-session.png) |
+
+| Live Desktop Session & Watermark | Active Sessions (SOC View) |
+| --- | --- |
+| ![Live Desktop Session](docs/screenshots/live-desktop-watermark.png) | ![Active Sessions SOC](docs/screenshots/active-sessions-soc.png) |
+
+| Session Recording Playback | Tamper-Evident Audit Log (SHA-256 Chain) |
+| --- | --- |
+| ![Session Recording Playback](docs/screenshots/recording-playback.png) | ![Audit Log Verified](docs/screenshots/audit-log-verified.png) |
+
 ## Features (Enterprise Bastion & Official Parity)
 
 - **Authentication & Sharing Links**: Username/password login, multi-step credential prompts (e.g. TOTP / MFA), SSO `REDIRECT` fields, anonymous share-link auto-login (`/?key=...`), cross-tab logout sync, expired-session detection, and self-service password change. Shares the `GUAC_AUTH_TOKEN` storage key with the official UI.
@@ -26,6 +42,7 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
 - **Streamlined Connection Management (SSH & RDP Policy)**: Fast connection setup restricted cleanly to **SSH & RDP** protocols (enforced both in the UI and Rust gateway, with RDP SFTP hygiene), clipboard DLP & read-only controls, templates, and bulk CSV/JSON import.
 - **Settings & Administration (`/settings`)**:
   - **Security & Watermark** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, idle timeout, and access justification toggle.
+  - **Identity & SSO** (`/settings/identity`, Admin): UI-managed **Authentik API**, **LDAP / Active Directory**, and **OpenID Connect** provider configuration with live connection testing and user/group directory sync into PostgreSQL.
   - **Branding & Theme** (`/settings/branding`, Admin): Custom logo, org identity, login banner, accent color presets (with WCAG-adaptive button contrast), and neutral/tinted surface palette.
   - **Preferences**: 15 display languages (official Guacamole translation bundles), IANA timezone selector, recent connections toggle & max count, default input method & OSK layout, default touch emulation mode, and password change.
   - **Active Sessions** (`/sessions`): Auto-refreshing live view of open sessions with KPI summary, elapsed timers, Join (when connectable), and individual or bulk Disconnect (with mandatory audit reason).
@@ -48,6 +65,7 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `guac_ui_access_grants` — short-lived, tunnel-bound session access justification grants.
 - `guac_ui_credentials` — AES-256-GCM encrypted Shared Accounts vault entries (passwords, SSH private keys, passphrases).
 - `guac_ui_connection_credentials` — live bindings between Guacamole connections and Shared Account vault IDs.
+- `guac_ui_identity_providers` — UI-managed Authentik API, LDAP/AD, and OIDC provider configs with AES-256-GCM encrypted secrets and sync status.
 
 ### Endpoints (`/custom-api/*` & Gateway Routes)
 
@@ -65,6 +83,7 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `GET /custom-api/favorites`, `PUT /custom-api/favorites`, `DELETE /custom-api/favorites/*key` — per-user synced pinned targets
 - `GET /custom-api/audit/events`, `GET /custom-api/audit/verify`, `GET /custom-api/audit/export.csv`, `POST /custom-api/audit/session-access` — tamper-evident audit log, hash-chain verification, CSV export, and pre-session access grants
 - `POST /custom-api/sessions/keepalive` — explicit session idle-timer keepalive heartbeat
+- `GET /custom-api/identity/status`, `GET/POST/PUT/DELETE /custom-api/identity/providers`, `POST /custom-api/identity/providers/:id/test`, `POST /custom-api/identity/providers/:id/sync` — Identity provider testing & directory sync (`ADMINISTER` required)
 - `/api/*`, `/websocket-tunnel`, `/tunnel` — hardened Guacamole REST & tunnel proxies enforcing access grants, idle timeouts, mandatory recording, protocol restrictions, and Shared Account secret injection/redaction
 
 Authentication validates the caller's existing `Guacamole-Token` header directly against Guacamole (`/api/tokens` + `effectivePermissions`) with a short in-memory TTL cache.
