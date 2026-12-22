@@ -99,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = AppState::new(db, cfg.clone());
     routes::audit::spawn_audit_retention_task(state.clone());
+    routes::storage::spawn_recording_retention_task(state.clone());
 
     let api_routes = Router::new()
         .route("/health", get(health))
@@ -189,6 +190,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/identity/providers/{id}/sync",
             post(routes::identity::sync_provider),
+        )
+        .route(
+            "/storage/recordings",
+            get(routes::storage::get_recording_storage),
+        )
+        .route(
+            "/storage/recordings/purge",
+            post(routes::storage::purge_expired_recordings),
         )
         .route("/sessions/keepalive", post(routes::gateway::keepalive_session))
         // Keep 2 MiB payload cap scoped to custom-api endpoints (logos & thumbnails)

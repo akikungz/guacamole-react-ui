@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS guac_ui_security_policy (
     idle_timeout_minutes     SMALLINT     NOT NULL DEFAULT 30
                              CHECK (idle_timeout_minutes BETWEEN 0 AND 480),
     require_access_reason    BOOLEAN      NOT NULL DEFAULT FALSE,
+    recording_retention_days SMALLINT     NOT NULL DEFAULT 90
+                             CHECK (recording_retention_days BETWEEN 0 AND 3650),
     updated_by               TEXT,
     updated_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );

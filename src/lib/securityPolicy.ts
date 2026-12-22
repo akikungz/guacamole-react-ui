@@ -28,6 +28,8 @@ export interface SecurityPolicy {
   idleTimeoutMinutes: number
   /** Prompt users for an access justification / ticket ID before opening a session. */
   requireAccessReason: boolean
+  /** Auto-purge session recording files older than N days (0 = keep forever). */
+  recordingRetentionDays: number
 }
 
 export interface SecurityPolicyMeta {
@@ -51,6 +53,7 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   enforceRecording: true,
   idleTimeoutMinutes: 30,
   requireAccessReason: true,
+  recordingRetentionDays: 90,
 }
 
 export const WATERMARK_TOKENS = [
@@ -87,6 +90,7 @@ function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
   const opacity = Number(raw.watermarkOpacity)
   const angle = Number(raw.watermarkAngle)
   const timeout = Number(raw.idleTimeoutMinutes)
+  const retention = Number(raw.recordingRetentionDays)
   return {
     watermarkEnabled: raw.watermarkEnabled ?? DEFAULT_SECURITY_POLICY.watermarkEnabled,
     watermarkText: raw.watermarkText ?? DEFAULT_SECURITY_POLICY.watermarkText,
@@ -117,6 +121,9 @@ function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
       : DEFAULT_SECURITY_POLICY.idleTimeoutMinutes,
     requireAccessReason:
       raw.requireAccessReason ?? DEFAULT_SECURITY_POLICY.requireAccessReason,
+    recordingRetentionDays: Number.isFinite(retention)
+      ? Math.min(3650, Math.max(0, Math.round(retention)))
+      : DEFAULT_SECURITY_POLICY.recordingRetentionDays,
   }
 }
 

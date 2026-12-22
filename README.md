@@ -37,7 +37,7 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
   - **Server-enforced Idle Session Timeout** (in-flight WebSocket/HTTP tunnel activity inspection) with 60s countdown warning.
   - **Pre-Session Access Justification / Ticket ID Gate** issuing single-use/time-bounded access grants (`guac_ui_access_grants`).
   - **Tamper-Evident Governance Audit Log** (`/settings/:ds/audit`) with PostgreSQL append-only triggers + SHA-256 hash chain verification (`/custom-api/audit/verify`), CSV export, and optional SIEM Webhook / RFC 5424 UDP Syslog forwarding.
-  - **Mandatory Auto-Recording** (`${HISTORY_PATH}/${HISTORY_UUID}`) enforced server-side on all connections and hidden from connection forms.
+  - **Mandatory Auto-Recording & Retention** (`${HISTORY_PATH}/${HISTORY_UUID}`): Enforced server-side on all connections and hidden from connection forms, with live `/record` disk health monitoring and scheduled/manual auto-purge retention (`recording_retention_days`).
 - **Shared Accounts Vault**: Central **AES-256-GCM** encrypted credential vault (`/settings/:ds/credentials`, backed by `CREDENTIAL_VAULT_KEY`) for reusable SSH passwords/private keys and RDP domain credentials. Secrets are resolved and injected server-side by the Rust gateway and redacted from downstream API responses, with live synchronization across linked connections when rotated.
 - **Streamlined Connection Management (SSH & RDP Policy)**: Fast connection setup restricted cleanly to **SSH & RDP** protocols (enforced both in the UI and Rust gateway, with RDP SFTP hygiene), clipboard DLP & read-only controls, templates, and bulk CSV/JSON import.
 - **Settings & Administration (`/settings`)**:
@@ -84,6 +84,7 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `GET /custom-api/audit/events`, `GET /custom-api/audit/verify`, `GET /custom-api/audit/export.csv`, `POST /custom-api/audit/session-access` — tamper-evident audit log, hash-chain verification, CSV export, and pre-session access grants
 - `POST /custom-api/sessions/keepalive` — explicit session idle-timer keepalive heartbeat
 - `GET /custom-api/identity/status`, `GET/POST/PUT/DELETE /custom-api/identity/providers`, `POST /custom-api/identity/providers/:id/test`, `POST /custom-api/identity/providers/:id/sync` — Identity provider testing & directory sync (`ADMINISTER` required)
+- `GET /custom-api/storage/recordings`, `POST /custom-api/storage/recordings/purge` — recording volume disk health, footprint & expired session recording cleanup (`Auditor` / `ADMINISTER`)
 - `/api/*`, `/websocket-tunnel`, `/tunnel` — hardened Guacamole REST & tunnel proxies enforcing access grants, idle timeouts, mandatory recording, protocol restrictions, and Shared Account secret injection/redaction
 
 Authentication validates the caller's existing `Guacamole-Token` header directly against Guacamole (`/api/tokens` + `effectivePermissions`) with a short in-memory TTL cache.

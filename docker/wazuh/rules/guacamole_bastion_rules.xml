@@ -103,9 +103,16 @@
 
   <rule id="100513" level="7">
     <if_sid>100500</if_sid>
-    <field name="bastion.event_type" type="pcre2">^(USER_CREATED|USER_UPDATED|USER_DELETED|USER_PASSWORD_CHANGED|PERMISSIONS_UPDATED|GROUP_MEMBERSHIP_UPDATED)$</field>
+    <field name="bastion.event_type" type="pcre2">^(USER_CREATED|USER_UPDATED|USER_DELETED|USER_PASSWORD_CHANGED|PERMISSIONS_UPDATED|GROUP_MEMBERSHIP_UPDATED|IDENTITY_PROVIDER_CREATED|IDENTITY_PROVIDER_UPDATED|IDENTITY_PROVIDER_DELETED|IDENTITY_DIRECTORY_SYNCED)$</field>
     <description>Guacamole Bastion IAM: $(bastion.event_type) on $(bastion.target) by $(dstuser).</description>
     <group>iam_change,pci_dss_10.2.5,</group>
+  </rule>
+
+  <rule id="100514" level="6">
+    <if_sid>100500</if_sid>
+    <field name="bastion.event_type">^RECORDINGS_PURGED$</field>
+    <description>Guacamole Bastion Storage: $(dstuser) purged expired session recordings in $(bastion.target) ($(bastion.reason)).</description>
+    <group>audit_retention,pci_dss_10.7,</group>
   </rule>
 
 </group>

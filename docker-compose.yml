@@ -143,7 +143,7 @@ services:
       CREDENTIAL_VAULT_KEY: ${CREDENTIAL_VAULT_KEY:-}
       RUST_LOG: guacamole_custom_api=info,tower_http=info
     volumes:
-      - recordings:/record:ro
+      - recordings:/record
     networks:
       - default
       - backend_internal

@@ -24,6 +24,7 @@ struct SecurityPolicyRow {
     enforce_recording: bool,
     idle_timeout_minutes: i16,
     require_access_reason: bool,
+    recording_retention_days: i16,
     updated_by: Option<String>,
     updated_at: DateTime<Utc>,
 }
@@ -42,6 +43,7 @@ impl From<SecurityPolicyRow> for SecurityPolicyResponse {
             enforce_recording: r.enforce_recording,
             idle_timeout_minutes: r.idle_timeout_minutes,
             require_access_reason: r.require_access_reason,
+            recording_retention_days: r.recording_retention_days,
             updated_by: r.updated_by,
             updated_at: r.updated_at,
         }
@@ -58,7 +60,8 @@ pub async fn get_security_policy(
         SELECT watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                watermark_density, watermark_angle, watermark_font_size,
                show_recording_indicator, enforce_recording,
-               idle_timeout_minutes, require_access_reason, updated_by, updated_at
+               idle_timeout_minutes, require_access_reason, recording_retention_days,
+               updated_by, updated_at
         FROM guac_ui_security_policy
         WHERE id = 1
         "#,
@@ -76,7 +79,8 @@ pub async fn get_security_policy(
                 RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                           watermark_density, watermark_angle, watermark_font_size,
                           show_recording_indicator, enforce_recording,
-                          idle_timeout_minutes, require_access_reason, updated_by, updated_at
+                          idle_timeout_minutes, require_access_reason, recording_retention_days,
+                          updated_by, updated_at
                 "#,
             )
             .fetch_one(&state.db)
@@ -102,9 +106,10 @@ pub async fn update_security_policy(
             id, watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
             watermark_density, watermark_angle, watermark_font_size,
             show_recording_indicator, enforce_recording,
-            idle_timeout_minutes, require_access_reason, updated_by, updated_at
+            idle_timeout_minutes, require_access_reason, recording_retention_days,
+            updated_by, updated_at
         )
-        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11, NOW())
+        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11, $12, NOW())
         ON CONFLICT (id) DO UPDATE SET
             watermark_enabled        = EXCLUDED.watermark_enabled,
             watermark_text           = EXCLUDED.watermark_text,
@@ -117,12 +122,14 @@ pub async fn update_security_policy(
             enforce_recording        = TRUE,
             idle_timeout_minutes     = EXCLUDED.idle_timeout_minutes,
             require_access_reason    = EXCLUDED.require_access_reason,
+            recording_retention_days = EXCLUDED.recording_retention_days,
             updated_by               = EXCLUDED.updated_by,
             updated_at               = NOW()
         RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                   watermark_density, watermark_angle, watermark_font_size,
                   show_recording_indicator, enforce_recording,
-                  idle_timeout_minutes, require_access_reason, updated_by, updated_at
+                  idle_timeout_minutes, require_access_reason, recording_retention_days,
+                  updated_by, updated_at
         "#,
     )
     .bind(payload.watermark_enabled)
@@ -135,6 +142,7 @@ pub async fn update_security_policy(
     .bind(payload.show_recording_indicator)
     .bind(payload.idle_timeout_minutes)
     .bind(payload.require_access_reason)
+    .bind(payload.recording_retention_days)
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
@@ -153,7 +161,8 @@ pub async fn update_security_policy(
         json!({
             "watermarkEnabled": row.watermark_enabled,
             "idleTimeoutMinutes": row.idle_timeout_minutes,
-            "requireAccessReason": row.require_access_reason
+            "requireAccessReason": row.require_access_reason,
+            "recordingRetentionDays": row.recording_retention_days
         }),
     )
     .await;
@@ -189,12 +198,14 @@ pub async fn reset_security_policy(
             enforce_recording        = TRUE,
             idle_timeout_minutes     = 30,
             require_access_reason    = FALSE,
+            recording_retention_days = 90,
             updated_by               = $1,
             updated_at               = NOW()
         RETURNING watermark_enabled, watermark_text, watermark_subtext, watermark_opacity,
                   watermark_density, watermark_angle, watermark_font_size,
                   show_recording_indicator, enforce_recording,
-                  idle_timeout_minutes, require_access_reason, updated_by, updated_at
+                  idle_timeout_minutes, require_access_reason, recording_retention_days,
+                  updated_by, updated_at
         "#,
     )
     .bind(&user.username)

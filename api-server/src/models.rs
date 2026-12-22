@@ -292,12 +292,17 @@ pub struct SecurityPolicyResponse {
     pub enforce_recording: bool,
     pub idle_timeout_minutes: i16,
     pub require_access_reason: bool,
+    pub recording_retention_days: i16,
     pub updated_by: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
 fn default_idle_timeout() -> i16 {
     30
+}
+
+fn default_recording_retention_days() -> i16 {
+    90
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -316,6 +321,8 @@ pub struct UpdateSecurityPolicyRequest {
     pub idle_timeout_minutes: i16,
     #[serde(default)]
     pub require_access_reason: bool,
+    #[serde(default = "default_recording_retention_days")]
+    pub recording_retention_days: i16,
 }
 
 impl UpdateSecurityPolicyRequest {
@@ -353,6 +360,11 @@ impl UpdateSecurityPolicyRequest {
         if !(0..=480).contains(&self.idle_timeout_minutes) {
             return Err(ApiError::BadRequest(
                 "idleTimeoutMinutes must be between 0 and 480.".into(),
+            ));
+        }
+        if !(0..=3650).contains(&self.recording_retention_days) {
+            return Err(ApiError::BadRequest(
+                "recordingRetentionDays must be between 0 and 3650.".into(),
             ));
         }
         Ok(())

@@ -1,14 +1,22 @@
 import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
+import {
+  CustomApiError,
+  fetchRecordingStorage,
+  purgeExpiredRecordings,
+} from '../../api/customApi'
 import { useSession } from '../../auth/useAuth'
 import {
   AlertTriangleIcon,
   CheckIcon,
   ClockIcon,
+  DatabaseIcon,
   FilmIcon,
   LockIcon,
   RefreshIcon,
   ShieldIcon,
+  TrashIcon,
 } from '../../components/Icons'
 import { SessionWatermark } from '../../components/SessionWatermark'
 import {
@@ -40,15 +48,46 @@ const IDLE_TIMEOUT_PRESETS = [
   { value: 120, label: '2 hours' },
 ]
 
+const RETENTION_PRESETS = [
+  { value: 0, label: 'Forever' },
+  { value: 30, label: '30d' },
+  { value: 60, label: '60d' },
+  { value: 90, label: '90d' },
+  { value: 180, label: '180d' },
+  { value: 365, label: '365d' },
+]
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let val = bytes
+  let idx = 0
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx += 1
+  }
+  return `${val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
+}
+
 export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
+  const qc = useQueryClient()
   const session = useSession()
   const policy = useSecurityPolicy()
   const meta = useSecurityPolicyMeta()
 
   const [previewBg, setPreviewBg] = useState<'terminal' | 'desktop'>('terminal')
   const [saving, setSaving] = useState(false)
+  const [purging, setPurging] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  const storageQuery = useQuery({
+    queryKey: ['recording-storage'],
+    queryFn: fetchRecordingStorage,
+    enabled: isAdmin,
+    staleTime: 15_000,
+  })
+  const storage = storageQuery.data
 
   const isReadOnlyApi = meta.source === 'api' && !isAdmin
 
@@ -71,6 +110,7 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     try {
       await saveSecurityPolicyToServer()
       setDirty(false)
+      void qc.invalidateQueries({ queryKey: ['recording-storage'] })
       setNotice({
         type: 'ok',
         text:
@@ -88,12 +128,50 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     }
   }
 
+  const handlePurgeNow = async () => {
+    if (policy.recordingRetentionDays <= 0) {
+      setNotice({
+        type: 'err',
+        text: 'Select a recording retention window of at least 1 day before running a purge.',
+      })
+      return
+    }
+    if (
+      !window.confirm(
+        `Permanently delete session recordings older than ${policy.recordingRetentionDays} day(s)?`,
+      )
+    ) {
+      return
+    }
+    setPurging(true)
+    setNotice(null)
+    try {
+      const res = await purgeExpiredRecordings(policy.recordingRetentionDays)
+      void qc.invalidateQueries({ queryKey: ['recording-storage'] })
+      setNotice({
+        type: 'ok',
+        text:
+          res.deletedDirs > 0
+            ? `${res.message} Freed ${formatBytes(res.freedBytes)}.`
+            : res.message,
+      })
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof CustomApiError ? err.message : 'Unable to purge expired recordings.',
+      })
+    } finally {
+      setPurging(false)
+    }
+  }
+
   const handleReset = async () => {
     setSaving(true)
     setNotice(null)
     try {
       await resetSecurityPolicy()
       setDirty(false)
+      void qc.invalidateQueries({ queryKey: ['recording-storage'] })
       setNotice({ type: 'ok', text: 'Restored default security & watermark policy.' })
     } catch (err) {
       setNotice({
@@ -416,6 +494,170 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
                   </div>
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/* Recording Storage Health & Auto-Purge Retention */}
+          <section className="surface p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <DatabaseIcon className="w-4 h-4 text-avocado-400" />
+                <h3 className="eyebrow">Recording Storage &amp; Auto-Purge Retention</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void storageQuery.refetch()}
+                  disabled={storageQuery.isFetching}
+                  className="inline-flex items-center gap-1 rounded-lg bg-ink-850 px-2.5 py-1 text-[0.6875rem] font-medium text-ink-300 border hairline hover:bg-ink-800 hover:text-ink-50 disabled:opacity-50"
+                >
+                  <RefreshIcon className={clsx('w-3 h-3', storageQuery.isFetching && 'animate-spin')} />
+                  Refresh
+                </button>
+                {policy.recordingRetentionDays > 0 && (
+                  <button
+                    type="button"
+                    disabled={purging || saving}
+                    onClick={() => void handlePurgeNow()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-danger-900/50 px-2.5 py-1 text-[0.6875rem] font-medium text-danger-300 ring-1 ring-inset ring-danger-500/35 hover:bg-danger-900/80 disabled:opacity-50"
+                  >
+                    <TrashIcon className="w-3 h-3" />
+                    {purging ? 'Purging…' : 'Purge expired now'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {storage ? (
+              <div className="space-y-3">
+                {/* Volume capacity progress bar */}
+                <div className="rounded-lg bg-ink-950/60 p-3.5 border hairline space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-mono text-[0.75rem] text-ink-200">
+                      {storage.recordingPath}{' '}
+                      <span className="text-ink-500">
+                        ({storage.pathWritable ? 'writable' : storage.pathExists ? 'read-only' : 'missing'})
+                      </span>
+                    </span>
+                    <span
+                      className={clsx(
+                        'font-mono text-[0.75rem] font-semibold',
+                        storage.diskUsagePercent >= 90
+                          ? 'text-danger-400'
+                          : storage.diskUsagePercent >= 75
+                            ? 'text-amber-300'
+                            : 'text-avocado-300',
+                      )}
+                    >
+                      {formatBytes(storage.diskUsedBytes)} / {formatBytes(storage.diskTotalBytes)} (
+                      {storage.diskUsagePercent.toFixed(1)}%)
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-ink-800">
+                    <div
+                      className={clsx(
+                        'h-full rounded-full transition-all',
+                        storage.diskUsagePercent >= 90
+                          ? 'bg-danger-500'
+                          : storage.diskUsagePercent >= 75
+                            ? 'bg-amber-400'
+                            : 'bg-avocado-500',
+                      )}
+                      style={{ width: `${Math.min(100, Math.max(1, storage.diskUsagePercent))}%` }}
+                    />
+                  </div>
+                  {(storage.diskUsagePercent >= 85 || !storage.pathWritable) && (
+                    <div className="flex items-center gap-2 pt-1 text-[0.6875rem] text-amber-300">
+                      <AlertTriangleIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {!storage.pathWritable
+                          ? 'Recording path is not writable by custom-api; automatic retention cleanup cannot delete old files.'
+                          : 'Disk usage exceeds 85%. Lower the retention window or purge expired recordings to prevent recording failures.'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* KPI tiles */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs">
+                  <div className="rounded-lg bg-ink-950/60 p-3 border hairline">
+                    <div className="text-[0.6875rem] text-ink-400">Recordings Footprint</div>
+                    <div className="mt-1 font-mono text-sm font-semibold text-ink-50">
+                      {formatBytes(storage.recordingsBytes)}
+                    </div>
+                    <div className="mt-0.5 text-[0.6875rem] text-ink-500">
+                      {storage.recordingDirsCount} session(s) · {storage.recordingFilesCount} file(s)
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-ink-950/60 p-3 border hairline">
+                    <div className="text-[0.6875rem] text-ink-400">Available Disk Space</div>
+                    <div className="mt-1 font-mono text-sm font-semibold text-ink-50">
+                      {formatBytes(storage.diskAvailableBytes)}
+                    </div>
+                    <div className="mt-0.5 text-[0.6875rem] text-ink-500">
+                      {storage.oldestRecordingAt
+                        ? `Oldest: ${new Date(storage.oldestRecordingAt).toLocaleDateString()}`
+                        : 'No recordings yet'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-ink-950/60 p-3 border hairline">
+                    <div className="text-[0.6875rem] text-ink-400">Expired / Reclaimable</div>
+                    <div className="mt-1 font-mono text-sm font-semibold text-ink-50">
+                      {storage.retentionDays === 0 ? 'Disabled' : formatBytes(storage.expiredBytes)}
+                    </div>
+                    <div className="mt-0.5 text-[0.6875rem] text-ink-500">
+                      {storage.retentionDays === 0
+                        ? 'Keep recordings forever'
+                        : `${storage.expiredDirsCount} session(s) > ${storage.retentionDays}d`}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : storageQuery.isLoading ? (
+              <div className="h-24 rounded-lg bg-ink-800 animate-[pulse-soft_1.5s_ease-in-out_infinite]" />
+            ) : null}
+
+            {/* Retention period selector */}
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-300">
+                  Auto-purge session recordings older than
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    value={policy.recordingRetentionDays}
+                    onChange={(e) =>
+                      applyDraft({ recordingRetentionDays: Math.max(0, Math.min(3650, Number(e.target.value) || 0)) })
+                    }
+                    aria-label="Recording retention days"
+                    className="field w-20 py-1 px-2 text-right font-mono text-xs"
+                  />
+                  <span className="text-xs text-ink-400">days (0 = forever)</span>
+                </div>
+              </div>
+              <div className="grid grid-cols-6 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                {RETENTION_PRESETS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => applyDraft({ recordingRetentionDays: opt.value })}
+                    className={clsx(
+                      'rounded-md py-1.5 font-mono text-[0.6875rem] font-medium transition-colors',
+                      policy.recordingRetentionDays === opt.value
+                        ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                        : 'text-ink-400 hover:text-ink-200',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[0.6875rem] text-ink-500">
+                Background cleanup runs automatically every 6 hours and logs every deletion to the SHA-256 Audit Log &amp; Wazuh SIEM. Click Save policy above to persist changes.
+              </p>
             </div>
           </section>
 

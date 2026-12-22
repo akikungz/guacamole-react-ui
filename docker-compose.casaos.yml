@@ -53,7 +53,12 @@ services:
       AUDIT_WEBHOOK_URL: ""
       AUDIT_SYSLOG_ADDR: ""
       CREDENTIAL_VAULT_KEY: change_me_to_a_long_random_vault_secret
+      RECORDING_SEARCH_PATH: /record
       RUST_LOG: guacamole_custom_api=info,tower_http=info
+    volumes:
+      - type: bind
+        source: /DATA/AppData/guacamole-react-ui/recordings
+        target: /record
     networks:
       - default
       - backend_internal

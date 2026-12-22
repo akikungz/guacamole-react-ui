@@ -8,4 +8,5 @@ pub mod identity;
 pub mod preferences;
 pub mod recents;
 pub mod security;
+pub mod storage;
 pub mod templates;

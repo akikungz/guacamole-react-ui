@@ -587,3 +587,43 @@ export function syncIdentityProvider(id: string): Promise<ProviderSyncResult> {
     method: 'POST',
   })
 }
+
+// ---- Recording Storage Health & Auto-Purge Retention ------------------------
+
+export interface RecordingStorageStatus {
+  recordingPath: string
+  pathExists: boolean
+  pathWritable: boolean
+  diskTotalBytes: number
+  diskUsedBytes: number
+  diskAvailableBytes: number
+  diskUsagePercent: number
+  recordingDirsCount: number
+  recordingFilesCount: number
+  recordingsBytes: number
+  oldestRecordingAt: number | null
+  newestRecordingAt: number | null
+  retentionDays: number
+  expiredDirsCount: number
+  expiredBytes: number
+}
+
+export interface PurgeRecordingsResult {
+  ok: boolean
+  retentionDays: number
+  deletedDirs: number
+  deletedFiles: number
+  freedBytes: number
+  message: string
+}
+
+export function fetchRecordingStorage(): Promise<RecordingStorageStatus> {
+  return customRequest<RecordingStorageStatus>('storage/recordings')
+}
+
+export function purgeExpiredRecordings(retentionDays?: number): Promise<PurgeRecordingsResult> {
+  return customRequest<PurgeRecordingsResult>('storage/recordings/purge', {
+    method: 'POST',
+    json: retentionDays !== undefined ? { retentionDays } : {},
+  })
+}

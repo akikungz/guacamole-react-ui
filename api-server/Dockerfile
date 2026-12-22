@@ -18,7 +18,8 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd -r -s /usr/sbin/nologin appuser
+ && groupadd -g 1001 appuser \
+ && useradd -r -u 1001 -g 1001 -s /usr/sbin/nologin appuser
 
 COPY --from=builder /app/target/release/guacamole-custom-api /usr/local/bin/guacamole-custom-api
 USER appuser
