@@ -734,6 +734,7 @@ mod tests {
             show_recording_indicator: true,
             idle_timeout_minutes: 30,
             require_access_reason: false,
+            recording_retention_days: 90,
         };
         assert!(valid.validate().is_ok());
 
@@ -748,6 +749,12 @@ mod tests {
             ..valid.clone()
         };
         assert!(invalid_timeout.validate().is_err());
+
+        let invalid_retention = UpdateSecurityPolicyRequest {
+            recording_retention_days: 5000,
+            ..valid.clone()
+        };
+        assert!(invalid_retention.validate().is_err());
 
         let invalid_density = UpdateSecurityPolicyRequest {
             watermark_density: "ultra".into(),
