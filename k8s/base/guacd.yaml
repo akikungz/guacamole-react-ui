@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guacd
+  labels:
+    app.kubernetes.io/component: guacd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: guacd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: guacd
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: guacd
+          image: guacamole/guacd:1.6.0
+          ports:
+            - name: guacd
+              containerPort: 4822
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: recordings
+              mountPath: /record
+          readinessProbe:
+            tcpSocket:
+              port: 4822
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 4822
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: bastion-recordings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guacd
+  labels:
+    app.kubernetes.io/component: guacd
+spec:
+  type: ClusterIP
+  ports:
+    - name: guacd
+      port: 4822
+      targetPort: guacd
+  selector:
+    app.kubernetes.io/component: guacd

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: guacamole-bastion
+  labels:
+    app.kubernetes.io/name: guacamole-bastion
+    app.kubernetes.io/part-of: guacamole-react-ui

@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pgdata
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bastion-recordings
+spec:
+  # ReadWriteMany allows guacd, guacamole, and custom-api pods on different nodes
+  # to share /record. The dev overlay patches this to ReadWriteOnce for single-node clusters.
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi

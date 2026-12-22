@@ -147,6 +147,14 @@ Use [`docker-compose.casaos.yml`](docker-compose.casaos.yml) (includes `x-casaos
 3. Update `POSTGRES_PASSWORD` / `POSTGRESQL_PASSWORD` consistently across `postgres`, `guacamole`, and `custom-api`, and set a strong `CREDENTIAL_VAULT_KEY` on `custom-api`
 4. Click **Install** — CasaOS creates a dashboard tile on port `8080` (default admin: `guacadmin` / `guacadmin`)
 
+### Deploying on Kubernetes (Kustomize)
+
+A starter pack with `base/`, `overlays/dev/` (NodePort `:30080`, RWO storage), and `overlays/prod/` (Ingress/TLS, NetworkPolicies, optional OIDC patch) is available under [`k8s/`](k8s/README.md):
+
+```bash
+kubectl apply -k k8s/overlays/dev
+```
+
 ## Scripts
 
 ```bash

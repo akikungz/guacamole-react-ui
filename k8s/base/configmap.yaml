@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bastion-config
+data:
+  POSTGRES_DB: guacamole_db
+  POSTGRES_USER: guacamole_user
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  GUACD_HOSTNAME: guacd
+  GUACAMOLE_URL: http://guacamole:8080/guacamole
+  CUSTOM_API_UPSTREAM: http://custom-api.guacamole-bastion.svc.cluster.local:3001
+  # Adjust to your cluster DNS IP if needed (e.g. 10.96.0.10 on kubeadm or 10.43.0.10 on k3s)
+  NGINX_RESOLVER: kube-dns.kube-system.svc.cluster.local
+  REMOTE_IP_VALVE_ENABLED: "true"
+  RECORDING_SEARCH_PATH: /record
+  CONNECTION_DATA_SOURCE: postgresql
+  AUDITOR_GROUPS: bastion-auditors,auditors
+  SOC_OPERATOR_GROUPS: bastion-soc,soc-operators
+  AUDIT_RETENTION_DAYS: "365"
+  AUDIT_WEBHOOK_URL: ""
+  AUDIT_SYSLOG_ADDR: ""
+  CORS_ORIGIN: ""
+  RUST_LOG: guacamole_custom_api=info,tower_http=info

@@ -28,4 +28,5 @@ api-server/target
 .env
 .env.*
 !.env.example
+k8s/**/secret.env
 docker/certs/

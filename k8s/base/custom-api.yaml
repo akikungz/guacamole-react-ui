@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: custom-api
+  labels:
+    app.kubernetes.io/component: custom-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: custom-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: custom-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      containers:
+        - name: custom-api
+          image: ghcr.io/akikungz/guacamole-react-ui-custom-api:latest
+          ports:
+            - name: http
+              containerPort: 3001
+          envFrom:
+            - configMapRef:
+                name: bastion-config
+          env:
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: "3001"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: bastion-secrets
+                  key: POSTGRES_PASSWORD
+            - name: CREDENTIAL_VAULT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bastion-secrets
+                  key: CREDENTIAL_VAULT_KEY
+          volumeMounts:
+            - name: recordings
+              mountPath: /record
+          readinessProbe:
+            httpGet:
+              path: /custom-api/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /custom-api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: bastion-recordings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: custom-api
+  labels:
+    app.kubernetes.io/component: custom-api
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3001
+      targetPort: http
+  selector:
+    app.kubernetes.io/component: custom-api

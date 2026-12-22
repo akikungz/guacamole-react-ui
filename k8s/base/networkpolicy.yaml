@@ -1,0 +1,60 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-bastion-backend
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: guacamole
+  policyTypes:
+    - Ingress
+  ingress:
+    # Only custom-api may talk to the internal Guacamole webapp
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: custom-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: guacamole
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: custom-api
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-guacd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: guacd
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: guacamole
+      ports:
+        - protocol: TCP
+          port: 4822

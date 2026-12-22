@@ -1,0 +1,37 @@
+# Example Strategic Merge Patch to enable OpenID Connect (Authentik / Entra ID / Okta)
+# on the Guacamole deployment in production.
+#
+# To activate: uncomment `- path: patch-oidc.yaml` in k8s/overlays/prod/kustomization.yaml
+# and update the endpoints/client ID for your environment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guacamole
+spec:
+  template:
+    spec:
+      containers:
+        - name: guacamole
+          env:
+            - name: OPENID_ENABLED
+              value: "true"
+            - name: OPENID_AUTHORIZATION_ENDPOINT
+              value: https://auth.corp.local/application/o/authorize/
+            - name: OPENID_JWKS_ENDPOINT
+              value: https://auth.corp.local/application/o/guacamole-bastion/jwks/
+            - name: OPENID_ISSUER
+              value: https://auth.corp.local/application/o/guacamole-bastion/
+            - name: OPENID_CLIENT_ID
+              value: guacamole-bastion
+            - name: OPENID_REDIRECT_URI
+              value: https://bastion.corp.local/
+            - name: OPENID_USERNAME_CLAIM_TYPE
+              value: preferred_username
+            - name: OPENID_GROUPS_CLAIM_TYPE
+              value: groups
+            - name: OPENID_SCOPE
+              value: openid email profile groups
+            - name: POSTGRESQL_AUTO_CREATE_ACCOUNTS
+              value: "true"
+            - name: EXTENSION_PRIORITY
+              value: openid, postgresql

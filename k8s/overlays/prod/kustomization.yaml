@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - ingress.yaml
+
+# Option A (quickest): copy ../../base/secret.env.example to ./secret.env, fill real secrets,
+# and uncomment secretGenerator below:
+# secretGenerator:
+#   - name: bastion-secrets
+#     envs:
+#       - secret.env
+#
+# Option B (recommended for GitOps): create `bastion-secrets` out-of-band via
+# ExternalSecrets / SealedSecrets / `kubectl -n guacamole-bastion create secret generic bastion-secrets ...`
+
+patches:
+  - path: patch-replicas.yaml
+  # Uncomment to enable OIDC / Authentik SSO on Guacamole:
+  # - path: patch-oidc.yaml
