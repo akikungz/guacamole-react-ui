@@ -1,6 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+namespace: guacamole-bastion
+
 resources:
   - ../../base
   - ingress.yaml
@@ -11,6 +13,8 @@ resources:
 #   - name: bastion-secrets
 #     envs:
 #       - secret.env
+#     options:
+#       disableNameSuffixHash: true
 #
 # Option B (recommended for GitOps): create `bastion-secrets` out-of-band via
 # ExternalSecrets / SealedSecrets / `kubectl -n guacamole-bastion create secret generic bastion-secrets ...`
