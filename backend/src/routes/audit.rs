@@ -593,6 +593,14 @@ pub fn spawn_audit_retention_task(state: AppState) {
         loop {
             interval.tick().await;
             if let Ok(mut tx) = state.db.begin().await {
+                let acquired: bool =
+                    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(948271626)")
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap_or(false);
+                if !acquired {
+                    continue;
+                }
                 let _ = sqlx::query("SELECT set_config('guac.audit_retention_prune', '1', true)")
                     .execute(&mut *tx)
                     .await;

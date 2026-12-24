@@ -19,9 +19,10 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     auth::{AuditorUser, SocOperatorUser, extract_client_ip},
+    cluster::{list_cluster_active_tunnels, request_kill_tunnel},
     error::{ApiError, ApiResult},
     routes::audit::record_audit_event,
-    state::AppState,
+    state::{AppState, now_epoch_ms},
 };
 
 #[derive(Deserialize)]
@@ -350,41 +351,39 @@ pub async fn list_soc_sessions(
         conn_meta.insert(id.to_string(), (name, proto));
     }
 
-    let snapshot = {
-        let guard = state.active_tunnels.read().await;
-        guard
-            .values()
-            .filter(|t| !t.is_killed())
-            .map(|t| {
-                let (conn_name, proto) = if t.target_type == "c" {
-                    conn_meta
-                        .get(&t.target_id)
-                        .cloned()
-                        .unwrap_or_else(|| (format!("Connection #{}", t.target_id), String::new()))
-                } else {
-                    (format!("{} #{}", t.target_type, t.target_id), String::new())
-                };
-                json!({
-                    "sessionId": t.session_id,
-                    "dataSource": t.data_source,
-                    "targetType": t.target_type,
-                    "targetId": t.target_id,
-                    "connectionName": conn_name,
-                    "protocol": proto,
-                    "username": t.username,
-                    "remoteHost": t.actor_ip,
-                    "startDate": t.started_epoch_ms,
-                    "idleSeconds": t.idle_elapsed_ms() / 1000,
-                })
+    let now_ms = now_epoch_ms();
+    let tunnels = list_cluster_active_tunnels(&state).await;
+    let snapshot: Vec<Value> = tunnels
+        .into_iter()
+        .map(|t| {
+            let (conn_name, proto) = if t.target_type == "c" {
+                conn_meta
+                    .get(&t.target_id)
+                    .cloned()
+                    .unwrap_or_else(|| (format!("Connection #{}", t.target_id), String::new()))
+            } else {
+                (format!("{} #{}", t.target_type, t.target_id), String::new())
+            };
+            json!({
+                "sessionId": t.session_id,
+                "dataSource": t.data_source,
+                "targetType": t.target_type,
+                "targetId": t.target_id,
+                "connectionName": conn_name,
+                "protocol": proto,
+                "username": t.username,
+                "remoteHost": t.actor_ip,
+                "startDate": t.started_epoch_ms,
+                "idleSeconds": now_ms.saturating_sub(t.last_input_epoch_ms) / 1000,
             })
-            .collect::<Vec<Value>>()
-    };
+        })
+        .collect();
 
     Ok(Json(snapshot))
 }
 
 /// POST /custom-api/soc/sessions/{session_id}/terminate (soc/admin)
-/// Immediately terminates an active gateway tunnel session and appends a tamper-evident audit event.
+/// Immediately terminates an active gateway tunnel session across any replica and appends a tamper-evident audit event.
 pub async fn terminate_soc_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -392,13 +391,9 @@ pub async fn terminate_soc_session(
     Path(session_id): Path<String>,
     Json(payload): Json<TerminateSessionRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let tracker = {
-        let guard = state.active_tunnels.read().await;
-        guard.get(&session_id).cloned()
-    }
-    .ok_or_else(|| ApiError::NotFound(format!("Active session '{session_id}' not found.")))?;
-
-    tracker.request_kill();
+    let record = request_kill_tunnel(&state, &session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Active session '{session_id}' not found.")))?;
 
     let reason = {
         let trimmed = payload.reason.trim();
@@ -418,10 +413,10 @@ pub async fn terminate_soc_session(
         &session_id,
         &reason,
         json!({
-            "dataSource": tracker.data_source,
-            "targetType": tracker.target_type,
-            "targetId": tracker.target_id,
-            "terminatedUser": tracker.username,
+            "dataSource": record.data_source,
+            "targetType": record.target_type,
+            "targetId": record.target_id,
+            "terminatedUser": record.username,
             "via": "soc-gateway",
         }),
     )

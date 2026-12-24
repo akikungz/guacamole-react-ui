@@ -1,0 +1,42 @@
+# Requires CloudNativePG operator (e.g. v1.31.0):
+#   kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.31/releases/cnpg-1.31.0.yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/component: postgres
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:16
+  failoverDelay: 0
+  primaryUpdateStrategy: unsupervised
+  startDelay: 30
+  stopDelay: 30
+  inheritedMetadata:
+    labels:
+      app.kubernetes.io/component: postgres
+  bootstrap:
+    initdb:
+      database: guacamole_db
+      owner: guacamole_user
+      secret:
+        name: postgres-app-secret
+  storage:
+    size: 10Gi
+  # Optional RPO=0 synchronous replication (add at least 1 standby confirmation):
+  # postgresql:
+  #   synchronous:
+  #     method: any
+  #     number: 1
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi

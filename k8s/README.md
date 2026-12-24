@@ -20,7 +20,9 @@ k8s/
 │   └── networkpolicy.yaml    # Isolates guacamole, postgres, and guacd ingress
 └── overlays/
     ├── dev/                  # Single-node ready: RWO PVCs, default dev secret, NodePort :30080
-    └── prod/                 # Replicas=2 (ui & custom-api), NGINX Ingress + TLS, OIDC patch
+    ├── prod/                 # Replicas=2 (ui & custom-api), NGINX Ingress + TLS, OIDC patch
+    ├── ha/                   # Full HA: CNPG 3-instance Postgres, Guacamole Hot Active-Standby, PDBs & anti-affinity
+    └── ha-dev/               # Local multi-node k3d HA test overlay (NodePort :30080 + shared hostPath RWX)
 ```
 
 ## Quick Start — Dev / Lab (`kind`, `k3s`, `minikube`)
@@ -61,3 +63,44 @@ Open `http://<node-ip>:30080` (or `kubectl -n guacamole-bastion port-forward svc
    kubectl kustomize k8s/overlays/prod
    kubectl apply -k k8s/overlays/prod
    ```
+
+## High Availability Deployment (`overlays/ha` & `overlays/ha-dev`)
+
+The `ha` overlay removes single points of failure across every tier:
+
+- **PostgreSQL HA (CloudNativePG `v1.31.0`)**: 3-instance `Cluster/postgres` (1 primary + 2 streaming replicas) with automatic failover (`postgres-rw` Service). Optional synchronous replication (`RPO=0`) is documented in `k8s/overlays/ha/postgres-cnpg.yaml`.
+- **Apache Guacamole Hot Active-Standby**: 2 warm replicas running a built-in `leader-elector` sidecar (`guacamole-custom-api leader-elector`) backed by Kubernetes `Lease/guacamole-active` (`leaseDurationSeconds: 10`, `renewIntervalSeconds: 2`). Only the healthy lease holder carries `bastion.guacamole/ha-role=active` and receives traffic from `Service/guacamole`.
+- **Multi-Replica Rust Gateway (`custom-api`)**: 2 replicas synced via PostgreSQL `guac_ui_active_tunnels` + `LISTEN/NOTIFY` (`guac_tunnel_control`) + advisory-locked retention sweeps, with separate `/custom-api/livez` (liveness) and `/custom-api/health` (readiness) probes so pods survive transient DB failovers.
+- **Disruption & Spread Protection**: `PodDisruptionBudget` (`minAvailable: 1`), `topologySpreadConstraints`, preferred `podAntiAffinity`, and `preStop` drain hooks across `ui`, `custom-api`, `guacd`, and `guacamole`.
+
+### Prerequisites (Production `overlays/ha`)
+
+1. Install **CloudNativePG operator**:
+
+   ```bash
+   kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.31/releases/cnpg-1.31.0.yaml
+   kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=120s
+   ```
+
+2. Create both secrets (`bastion-secrets` and `postgres-app-secret`) as documented in `k8s/overlays/ha/secret.env.example`.
+
+3. Apply the overlay:
+
+   ```bash
+   kubectl apply -k k8s/overlays/ha
+   kubectl -n guacamole-bastion wait --for=condition=Ready cluster/postgres --timeout=240s
+   kubectl -n guacamole-bastion rollout status deploy/custom-api deploy/guacd deploy/guacamole deploy/ui
+   ```
+
+### Local Multi-Node Failover Testing (`k3d` + `overlays/ha-dev`)
+
+```bash
+k3d cluster create bastion-ha --servers 3 --agents 0 \
+  -p "30080:30080@loadbalancer" \
+  -v "/var/lib/k3d-bastion-record:/mnt/bastion-record@all" \
+  --k3s-arg "--disable=traefik@server:*" --wait
+kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.31/releases/cnpg-1.31.0.yaml
+kubectl apply -k k8s/overlays/ha-dev
+```
+
+Simulate a node crash with `docker stop <node-name>` (keep at least 2 of 3 servers running to preserve etcd quorum), observe automatic promotion of the PostgreSQL primary or Guacamole standby lease holder, and bring the node back with `docker start <node-name>`.

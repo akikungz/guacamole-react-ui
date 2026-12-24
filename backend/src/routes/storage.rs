@@ -403,9 +403,22 @@ pub fn spawn_recording_retention_task(state: AppState) {
             if days <= 0 {
                 continue;
             }
+            let Ok(mut conn) = state.db.acquire().await else {
+                continue;
+            };
+            let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(948271627)")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap_or(false);
+            if !acquired {
+                continue;
+            }
             if let Err(err) = execute_recording_purge(&state, days, "system", "", false).await {
                 tracing::warn!(error = %err, "Scheduled recording retention sweep failed");
             }
+            let _ = sqlx::query("SELECT pg_advisory_unlock(948271627)")
+                .execute(&mut *conn)
+                .await;
         }
     });
 }

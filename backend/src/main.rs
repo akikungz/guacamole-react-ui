@@ -1,5 +1,7 @@
 mod auth;
+mod cluster;
 mod config;
+mod elector;
 mod error;
 mod models;
 mod routes;
@@ -29,6 +31,13 @@ use crate::{
     error::ApiResult,
     state::AppState,
 };
+
+async fn livez() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "guacamole-custom-api"
+    }))
+}
 
 async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     sqlx::query("SELECT 1").execute(&state.db).await?;
@@ -62,6 +71,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
+    if std::env::args().nth(1).as_deref() == Some("leader-elector") {
+        return elector::run_leader_elector().await;
+    }
+
     let cfg = Config::from_env();
     tracing::info!(
         host = %cfg.host,
@@ -82,6 +95,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match PgPoolOptions::new()
             .max_connections(10)
             .acquire_timeout(Duration::from_secs(5))
+            .idle_timeout(Duration::from_secs(30))
+            .max_lifetime(Duration::from_secs(300))
+            .test_before_acquire(true)
             .connect_with(cfg.pg_options.clone())
             .await
         {
@@ -98,10 +114,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("PostgreSQL customization & bastion hardening migrations applied");
 
     let state = AppState::new(db, cfg.clone());
+    cluster::spawn_cluster_sync_task(state.clone());
     routes::audit::spawn_audit_retention_task(state.clone());
     routes::storage::spawn_recording_retention_task(state.clone());
 
     let api_routes = Router::new()
+        .route("/livez", get(livez))
         .route("/health", get(health))
         .route("/me/capabilities", get(capabilities))
         .route(

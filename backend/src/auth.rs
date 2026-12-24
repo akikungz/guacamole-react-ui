@@ -92,15 +92,20 @@ pub fn extract_client_ip(headers: &HeaderMap) -> String {
 }
 
 pub async fn evict_cached_token(state: &AppState, token: &str) {
-    let mut cache = state.auth_cache.write().await;
-    cache.remove(token);
+    let token_hash = hash_token(token);
+    {
+        let mut cache = state.auth_cache.write().await;
+        cache.remove(&token_hash);
+    }
+    crate::cluster::broadcast_token_evict(state, &token_hash).await;
 }
 
 pub async fn verify_token_str(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
     let now = Instant::now();
+    let token_hash = hash_token(token);
     {
         let cache = state.auth_cache.read().await;
-        if let Some(entry) = cache.get(token) {
+        if let Some(entry) = cache.get(&token_hash) {
             if entry.expires_at > now {
                 return Ok(entry.user.clone());
             }
@@ -215,7 +220,7 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
         cache.retain(|_, v| v.expires_at > now);
     }
     cache.insert(
-        token.to_string(),
+        token_hash,
         CachedAuth {
             user: user.clone(),
             expires_at: now + ttl,

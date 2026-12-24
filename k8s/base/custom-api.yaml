@@ -54,7 +54,7 @@ spec:
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /custom-api/health
+              path: /custom-api/livez
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20

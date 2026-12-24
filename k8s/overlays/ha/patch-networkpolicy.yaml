@@ -1,0 +1,27 @@
+- op: replace
+  path: /spec/ingress
+  value:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: guacamole
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: custom-api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Allow CNPG replication/status calls between postgres instances and from cnpg-system operator
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - protocol: TCP
+          port: 8000

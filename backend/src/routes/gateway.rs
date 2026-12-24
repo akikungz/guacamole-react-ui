@@ -75,7 +75,7 @@ pub async fn keepalive_session(
 ) -> ApiResult<Json<Value>> {
     let token = extract_token_header(&headers)?;
     let token_hash = hash_token(token);
-    let refreshed = state.touch_user_tunnels(&token_hash, &user.username).await;
+    let refreshed = crate::cluster::touch_cluster_tunnels(&state, &token_hash, &user.username).await;
     Ok(Json(json!({
         "ok": true,
         "refreshedTunnels": refreshed,
@@ -749,10 +749,7 @@ pub async fn proxy_websocket_tunnel(
         actor_ip.clone(),
     ));
 
-    {
-        let mut active = state.active_tunnels.write().await;
-        active.insert(session_id.clone(), tracker.clone());
-    }
+    crate::cluster::register_active_tunnel(&state, tracker.clone()).await;
 
     let start_event = if parsed.target_type == "a" {
         "SESSION_JOINED"
@@ -791,8 +788,7 @@ pub async fn proxy_websocket_tunnel(
             Ok(io) => io,
             Err(err) => {
                 tracing::warn!(error = %err, "Client WebSocket upgrade failed");
-                let mut active = state_bg.active_tunnels.write().await;
-                active.remove(&tracker_bg.session_id);
+                crate::cluster::unregister_active_tunnel(&state_bg, &tracker_bg.session_id).await;
                 return;
             }
         };
@@ -802,8 +798,7 @@ pub async fn proxy_websocket_tunnel(
         let (mut up_read, mut up_write) = tokio::io::split(upstream);
 
         if !leftover.is_empty() && client_write.write_all(&leftover).await.is_err() {
-            let mut active = state_bg.active_tunnels.write().await;
-            active.remove(&tracker_bg.session_id);
+            crate::cluster::unregister_active_tunnel(&state_bg, &tracker_bg.session_id).await;
             return;
         }
 
@@ -908,10 +903,7 @@ pub async fn proxy_websocket_tunnel(
             let _ = cw.shutdown().await;
         }
 
-        {
-            let mut active = state_bg.active_tunnels.write().await;
-            active.remove(&tracker_bg.session_id);
-        }
+        crate::cluster::unregister_active_tunnel(&state_bg, &tracker_bg.session_id).await;
 
         let duration_secs = tracker_bg.started_at.elapsed().as_secs();
         if timed_out {
@@ -1042,10 +1034,7 @@ pub async fn proxy_http_tunnel(State(state): State<AppState>, req: Request) -> R
                     parsed.target_id.clone(),
                     actor_ip.clone(),
                 ));
-                {
-                    let mut active = state.active_tunnels.write().await;
-                    active.insert(uuid.clone(), tracker);
-                }
+                crate::cluster::register_active_tunnel(&state, tracker).await;
 
                 let start_event = if parsed.target_type == "a" {
                     "SESSION_JOINED"
@@ -1142,10 +1131,7 @@ async fn check_http_tunnel_idle(state: &AppState, uuid: &str) -> Option<TunnelRe
     if pol.idle_timeout_minutes > 0 {
         let limit_ms = (pol.idle_timeout_minutes as u64 * 60 + 5) * 1000;
         if tracker.idle_elapsed_ms() >= limit_ms {
-            {
-                let mut guard = state.active_tunnels.write().await;
-                guard.remove(uuid);
-            }
+            crate::cluster::unregister_active_tunnel(state, uuid).await;
             record_audit_event(
                 state,
                 "SESSION_IDLE_TIMEOUT",

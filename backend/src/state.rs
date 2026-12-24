@@ -10,6 +10,7 @@ use std::{
 use reqwest::{Client, redirect::Policy};
 use sqlx::{FromRow, PgPool};
 use tokio::sync::{Mutex, Notify, RwLock};
+use uuid::Uuid;
 
 use crate::{auth::AuthenticatedUser, config::Config, error::ApiResult};
 
@@ -97,6 +98,10 @@ impl ActiveTunnelTracker {
         self.last_input_ms.store(now_epoch_ms(), Ordering::Relaxed);
     }
 
+    pub fn last_input_epoch_ms(&self) -> u64 {
+        self.last_input_ms.load(Ordering::Relaxed)
+    }
+
     pub fn idle_elapsed_ms(&self) -> u64 {
         let last = self.last_input_ms.load(Ordering::Relaxed);
         now_epoch_ms().saturating_sub(last)
@@ -110,6 +115,7 @@ impl ActiveTunnelTracker {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub instance_id: String,
     pub db: PgPool,
     pub http: Client,
     pub proxy_http: Client,
@@ -121,17 +127,23 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(db: PgPool, config: Config) -> Self {
+        let instance_id = std::env::var("HOSTNAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("api-{}", Uuid::new_v4()));
         let http = Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
             .expect("failed to build reqwest client");
         let proxy_http = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(3))
             .read_timeout(Duration::from_secs(3600))
             .redirect(Policy::none())
             .build()
             .expect("failed to build reqwest proxy client");
         Self {
+            instance_id,
             db,
             http,
             proxy_http,
