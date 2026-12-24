@@ -111,7 +111,7 @@ Authentication validates the caller's existing `Guacamole-Token` header directly
 
 ## Tech Stack
 
-- **Frontend**: **Vite** + **React 18** + **TypeScript**, **React Router v6**, **TanStack Query v5**, **Tailwind CSS v4**, **guacamole-common-js 1.6**
+- **Frontend**: **Vite** + **React 18** + **TypeScript**, **React Router v7**, **TanStack Query v5**, **Tailwind CSS v4**, **guacamole-common-js 1.6**
 - **Bastion Gateway & Companion API**: **Rust**, **Axum 0.8**, **SQLx 0.8** (PostgreSQL), **AES-GCM**, **Reqwest** (rustls)
 
 ## Quick Start (End-to-End Docker Stack)

@@ -51,10 +51,8 @@ jobs:
       - name: Type-check & Build
         run: npm run build
 
-      - name: Dependency Security Audit (Critical fail, High report)
-        run: |
-          npm audit --omit=dev --audit-level=critical
-          npm audit --omit=dev --audit-level=high || true
+      - name: Dependency Security Audit
+        run: npm audit --omit=dev --audit-level=high
 
   verify-rust-api:
     name: Test Rust Customization API
