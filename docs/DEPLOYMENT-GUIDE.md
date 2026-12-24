@@ -172,7 +172,7 @@ $EDITOR .env
 
 # 2) (Recommended) Pin a release tag (only stable v*.*.* releases update :latest)
 export IMAGE_OWNER=akikungz
-export IMAGE_TAG=1.0.0   # pin to a release tag (e.g. 1.0.0); use 'dev' for staging
+export IMAGE_TAG=1.0.1   # pin to a release tag (e.g. 1.0.1); use 'dev' for staging
 
 # 3) Pull images and start the stack
 docker compose -f docker-compose.ghcr.yml pull
