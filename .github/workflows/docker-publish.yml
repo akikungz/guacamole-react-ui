@@ -113,16 +113,12 @@ jobs:
               docker_ui = True
               docker_api = True
           elif event_name == "pull_request":
+              # PRs run fast lint/test verification only (never build Docker images).
               if pr_base and pr_head and git_ok(["cat-file", "-e", f"{pr_base}^{{commit}}"]):
                   changed = changed_files(f"{pr_base}...{pr_head}")
                   workflow_changed = workflow_file in changed
                   frontend = workflow_changed or any(p.startswith("frontend/") for p in changed)
                   backend = workflow_changed or any(p.startswith("backend/") for p in changed)
-                  docker_ui = workflow_changed or any(
-                      p == "frontend/Dockerfile" or p.startswith("frontend/nginx/")
-                      for p in changed
-                  )
-                  docker_api = workflow_changed or any(p == "backend/Dockerfile" for p in changed)
               else:
                   frontend = True
                   backend = True
@@ -268,6 +264,7 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
+      github.event_name != 'pull_request' &&
       needs.changes.result == 'success' &&
       (needs.verify-frontend.result == 'success' || needs.verify-frontend.result == 'skipped') &&
       (needs.verify-rust-api.result == 'success' || needs.verify-rust-api.result == 'skipped') &&
@@ -293,7 +290,6 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -317,7 +313,6 @@ jobs:
             latest=auto
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
@@ -335,14 +330,13 @@ jobs:
           file: ${{ matrix.dockerfile }}
           # Add linux/arm64 if you need ARM images (consider using ubuntu-24.04-arm for native Rust builds)
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0}', matrix.component) || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
       - name: Scan Image with Trivy (Report CRITICAL/HIGH)
-        if: github.event_name != 'pull_request'
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
@@ -356,7 +350,6 @@ jobs:
           exit-code: '0'
 
       - name: Generate build provenance attestation
-        if: github.event_name != 'pull_request'
         # Best-effort: avoid failing an already-pushed image if Sigstore Rekor returns a transient 500
         continue-on-error: true
         uses: actions/attest@v4
