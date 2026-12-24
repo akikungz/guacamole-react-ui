@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-24
+
+Security patch release resolving all GitHub Code Scanning (CodeQL) and Dependabot alerts.
+
+### Security Fixes (CodeQL — 18 alerts resolved, 0 open)
+- Replaced manual `serde_json::from_slice(&body)` parsing in all 6 SCIM 2.0 handlers (`create_user`, `replace_user`, `patch_user`, `create_group`, `replace_group`, `patch_group`) in `backend/src/routes/scim.rs` with typed Axum `Result<Json<T>, JsonRejection>` extractors (`ScimUserPayload`, `ScimGroupPayload`, `ScimPatchPayload`, enforcing max 200 PatchOp operations and using a `Vec`-backed salt in `make_random_password_pair`).
+- Simplified `derive_vault_key` in `backend/src/config.rs` to `Sha256::digest(material.as_bytes()).into()` (identical 32-byte key derivation).
+- Replaced manual UUID nonce construction in `encrypt_secret` (`backend/src/routes/credentials.rs`) with `Aes256Gcm::generate_nonce(&mut OsRng)` (preserving the `enc:v1:` format) and replaced static unit test keys with dynamically generated `Sha256(Uuid::new_v4())` keys.
+- Validated OIDC `jwks_uri` through `validate_outbound_url` (SSRF guard) and enforced HTTPS (unless `ALLOW_UNSAFE_OUTBOUND_URLS=true`) in `backend/src/routes/identity.rs`.
+- Replaced `Vec::with_capacity(items.len())` with `Vec::new()` in `import_templates` (`backend/src/routes/templates.rs`), keeping the 200-item upper bound.
+- Removed `localStorage` persistence and `storage` event listeners from `frontend/src/lib/connectionTemplates.ts` (keeping in-memory state backed by PostgreSQL) and applied `stripSecretParams` in fallback paths.
+- Added least-privilege `permissions: contents: read` at workflow and job levels in `.github/workflows/docker-publish.yml`.
+
+### Dependency Security Updates (Dependabot — 9 alerts resolved, 0 open)
+- Upgraded `ldap3` from `0.11` to `0.12.1` (`tls-rustls-ring`), removing vulnerable transitive crates `ring 0.16.20`, `rustls 0.21.12`, `tokio-rustls 0.24.1`, and `rustls-webpki 0.101.7`.
+- Upgraded `sqlx` from `0.8` to `0.9.1`, removing `rsa 0.9.10` (Marvin Attack) from `backend/Cargo.lock`.
+- Upgraded `jsonwebtoken` from `9.3.1` to `10.4.0`.
+
+### CI & Automation
+- Added path filters (`frontend/**`, `backend/**`, `.github/workflows/docker-publish.yml`) and a `Detect Changed Components` dynamic matrix in `.github/workflows/docker-publish.yml` so docs/K8s/Compose-only commits are skipped, PRs skip Docker builds unless Dockerfiles/nginx change, `dev` publishes `:dev` only for changed components, and `main` runs fast verification only (release tags publish matched images + `:latest`).
+- Configured weekly grouped Dependabot updates targeting `dev` in `.github/dependabot.yml` (`npm`, `cargo`, `github-actions`).
+
+### Changed
+- Bumped package versions to `1.0.1` (`backend/Cargo.toml`, `frontend/package.json`) and updated pinned release image tags in `k8s/overlays/prod/kustomization.yaml`, `k8s/overlays/ha/kustomization.yaml`, `.env.example`, and `docs/DEPLOYMENT-GUIDE.md` from `1.0.0` to `1.0.1`.
+
 ## [1.0.0] - 2026-12-24
 
 First Production GA release of Guacamole React UI (Enterprise Bastion).
