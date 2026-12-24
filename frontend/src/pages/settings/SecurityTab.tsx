@@ -732,7 +732,7 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
                 ))}
               </div>
               <p className="text-[0.6875rem] text-ink-500">
-                Background cleanup runs automatically every 6 hours and logs every deletion to the SHA-256 Audit Log &amp; Wazuh SIEM. Click Save policy above to persist changes.
+                Background cleanup runs automatically every 6 hours and logs every deletion to the SHA-256 Audit Log &amp; configured SIEM sinks. Click Save policy above to persist changes.
               </p>
             </div>
           </section>

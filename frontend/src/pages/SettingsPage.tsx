@@ -83,7 +83,7 @@ const SECTION_META: Record<SettingsTabId, { title: string; subtitle: string }> =
   },
   identity: {
     title: 'Identity & SSO',
-    subtitle: 'Configure Authentik API, LDAP / Active Directory, and OpenID Connect providers to test and sync users & groups.',
+    subtitle: 'Configure OpenID Connect (OIDC), SAML 2.0, LDAP / Active Directory, and SCIM 2.0 user/group provisioning.',
   },
   templates: {
     title: 'Connection Templates',

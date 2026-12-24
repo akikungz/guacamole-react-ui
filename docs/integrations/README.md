@@ -4,7 +4,8 @@ The core Guacamole React UI Bastion stack runs with only **4 core services**:
 `ui`, `custom-api`, `guacamole` (+ `guacd`), and `postgres`.
 
 **You do NOT need any overlay in this folder for normal SSO, LDAP, or SIEM forwarding:**
-- **LDAP / Active Directory, Authentik API & OpenID Connect (OIDC)**: Configure directly in **Admin UI → Settings → Identity & SSO** (with live login buttons, PKCE S256, JIT provisioning, and scheduled auto-sync).
+- **OpenID Connect (OIDC), SAML 2.0 & LDAP / Active Directory**: Configure directly in **Admin UI → Settings → Identity & SSO** (with live login buttons, PKCE S256, XML-DSig verification, SP Metadata XML, JIT provisioning, and LDAP scheduled auto-sync).
+- **SCIM 2.0 Provisioning (`RFC 7643 / 7644`)**: Configure directly in **Admin UI → Settings → Identity & SSO → SCIM 2.0 Provisioning** (`/custom-api/scim/v2` with Bearer tokens for universal pre-provisioning and instant offboarding across any IdP).
 - **SIEM / Log Forwarding (Webhook, Syslog UDP/TCP, RFC 5424, JSON, CEF)**: Configure directly in **Admin UI → Settings → Audit Log → Log Forwarding & SIEM** (with event filters, HMAC signing, Test Send, and delivery stats).
 - **Allowed Protocols, Audit Retention, RBAC Role Groups & SSO Enforcement**: Configure directly in **Admin UI → Settings → Security**.
 

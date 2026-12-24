@@ -473,9 +473,9 @@ export function terminateSocSession(sessionId: string, reason?: string): Promise
   )
 }
 
-// ---- Identity Providers & Directory Sync (Authentik / LDAP / OIDC) ---------
+// ---- Identity Providers & Directory Sync (OIDC / SAML 2.0 / LDAP) ----------
 
-export type IdentityProviderType = 'authentik' | 'ldap' | 'oidc'
+export type IdentityProviderType = 'oidc' | 'saml' | 'ldap'
 
 export interface IdentityProviderConfig {
   baseUrl?: string
@@ -485,6 +485,15 @@ export interface IdentityProviderConfig {
   redirectUri?: string
   usernameClaim?: string
   groupsClaim?: string
+  // SAML 2.0 Service Provider
+  idpMetadataUrl?: string
+  idpEntityId?: string
+  idpSsoUrl?: string
+  idpCertificatePem?: string
+  spEntityId?: string
+  acsUrl?: string
+  groupsAttribute?: string
+  // LDAP / Active Directory
   hostname?: string
   port?: number | null
   encryptionMethod?: string
@@ -723,6 +732,7 @@ export interface PublicAuthProvidersResponse {
   hasLdap: boolean
   enforceSsoForNonAdmins: boolean
   oidcProviders: PublicAuthProvider[]
+  samlProviders: PublicAuthProvider[]
 }
 
 export function fetchAuthProviders(): Promise<PublicAuthProvidersResponse> {
@@ -740,4 +750,61 @@ export function exchangeOidcTicket(ticket: string): Promise<import('./types').Au
 export function oidcLoginUrl(providerId: string, returnTo?: string): string {
   const qs = returnTo ? `?from=${encodeURIComponent(returnTo)}` : ''
   return customApiUrl(`auth/oidc/${encodeURIComponent(providerId)}/login${qs}`)
+}
+
+export function samlLoginUrl(providerId: string, returnTo?: string): string {
+  const qs = returnTo ? `?from=${encodeURIComponent(returnTo)}` : ''
+  return customApiUrl(`auth/saml/${encodeURIComponent(providerId)}/login${qs}`)
+}
+
+// ---- SCIM 2.0 Provisioning Tokens (RFC 7643 / 7644) -------------------------
+
+export interface ScimToken {
+  id: string
+  name: string
+  description: string
+  tokenPrefix: string
+  enabled: boolean
+  lastUsedAt: string | null
+  lastUsedIp: string
+  requestCount: number
+  createdBy?: string | null
+  createdAt: string
+  expiresAt: string | null
+}
+
+export interface CreatedScimTokenResponse {
+  token: ScimToken
+  secretToken: string
+}
+
+export function fetchScimTokens(): Promise<ScimToken[]> {
+  return customRequest<ScimToken[]>('scim/tokens')
+}
+
+export function createScimToken(input: {
+  name: string
+  description?: string
+  expiresInDays?: number
+}): Promise<CreatedScimTokenResponse> {
+  return customRequest<CreatedScimTokenResponse>('scim/tokens', {
+    method: 'POST',
+    json: input,
+  })
+}
+
+export function updateScimToken(
+  id: string,
+  input: { name: string; description?: string; enabled: boolean },
+): Promise<ScimToken> {
+  return customRequest<ScimToken>(`scim/tokens/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteScimToken(id: string): Promise<void> {
+  return customRequest<void>(`scim/tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
 }

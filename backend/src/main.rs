@@ -129,6 +129,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/oidc/{id}/callback", get(routes::sso::oidc_callback))
         .route("/auth/oidc/exchange", post(routes::sso::oidc_exchange_ticket))
         .route(
+            "/auth/saml/{id}/metadata",
+            get(routes::saml::saml_metadata),
+        )
+        .route("/auth/saml/{id}/login", get(routes::saml::saml_login_start))
+        .route("/auth/saml/{id}/acs", post(routes::saml::saml_acs))
+        .route(
+            "/scim/tokens",
+            get(routes::scim::list_scim_tokens).post(routes::scim::create_scim_token),
+        )
+        .route(
+            "/scim/tokens/{id}",
+            axum::routing::put(routes::scim::update_scim_token)
+                .delete(routes::scim::delete_scim_token),
+        )
+        .route(
+            "/scim/v2/ServiceProviderConfig",
+            get(routes::scim::service_provider_config),
+        )
+        .route(
+            "/scim/v2/ResourceTypes",
+            get(routes::scim::resource_types),
+        )
+        .route("/scim/v2/Schemas", get(routes::scim::schemas))
+        .route(
+            "/scim/v2/Users",
+            get(routes::scim::list_users).post(routes::scim::create_user),
+        )
+        .route(
+            "/scim/v2/Users/{id}",
+            get(routes::scim::get_user)
+                .put(routes::scim::replace_user)
+                .patch(routes::scim::patch_user)
+                .delete(routes::scim::delete_user),
+        )
+        .route(
+            "/scim/v2/Groups",
+            get(routes::scim::list_groups).post(routes::scim::create_group),
+        )
+        .route(
+            "/scim/v2/Groups/{id}",
+            get(routes::scim::get_group)
+                .put(routes::scim::replace_group)
+                .patch(routes::scim::patch_group)
+                .delete(routes::scim::delete_group),
+        )
+        .route(
             "/log-sinks",
             get(routes::log_sinks::list_log_sinks).post(routes::log_sinks::create_log_sink),
         )

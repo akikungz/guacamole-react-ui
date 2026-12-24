@@ -49,6 +49,7 @@ pub struct PublicAuthProvidersResponse {
     pub has_ldap: bool,
     pub enforce_sso_for_non_admins: bool,
     pub oidc_providers: Vec<PublicAuthProvider>,
+    pub saml_providers: Vec<PublicAuthProvider>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,7 +108,7 @@ pub fn compute_pkce_s256_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn random_token_b64() -> String {
+pub(crate) fn random_token_b64() -> String {
     // Combine two independent SHA-256 digests of 4 UUIDv4 CSPRNG values (64 bytes -> 86 chars).
     let mut h1 = Sha256::new();
     h1.update(Uuid::new_v4().as_bytes());
@@ -194,7 +195,7 @@ pub fn extract_oidc_claims(
     (username, full_name, email, groups)
 }
 
-async fn jit_provision_user_and_groups(
+pub(crate) async fn jit_provision_user_and_groups(
     state: &AppState,
     username: &str,
     full_name: Option<&str>,
@@ -552,7 +553,7 @@ pub async fn list_public_auth_providers(
         SELECT id, name, provider_type
         FROM guac_ui_identity_providers
         WHERE enabled = TRUE
-          AND provider_type IN ('ldap', 'oidc')
+          AND provider_type IN ('ldap', 'oidc', 'saml')
         ORDER BY name ASC
         "#,
     )
@@ -561,11 +562,14 @@ pub async fn list_public_auth_providers(
 
     let mut has_ldap = false;
     let mut oidc_providers = Vec::new();
+    let mut saml_providers = Vec::new();
     for (id, name, provider_type) in rows {
         if provider_type == "ldap" {
             has_ldap = true;
         } else if provider_type == "oidc" {
             oidc_providers.push(PublicAuthProvider { id, name });
+        } else if provider_type == "saml" {
+            saml_providers.push(PublicAuthProvider { id, name });
         }
     }
 
@@ -579,6 +583,7 @@ pub async fn list_public_auth_providers(
         has_ldap,
         enforce_sso_for_non_admins,
         oidc_providers,
+        saml_providers,
     }))
 }
 
@@ -623,7 +628,7 @@ async fn fetch_oidc_discovery(state: &AppState, issuer_url: &str) -> ApiResult<V
         .map_err(|e| ApiError::UpstreamAuth(format!("Invalid OIDC discovery document: {e}")))
 }
 
-fn sso_error_redirect(msg: &str) -> Redirect {
+pub(crate) fn sso_error_redirect(msg: &str) -> Redirect {
     let encoded: String = form_urlencoded::byte_serialize(msg.chars().take(240).collect::<String>().as_bytes()).collect();
     Redirect::to(&format!("/login?sso_error={encoded}"))
 }
@@ -1101,11 +1106,11 @@ pub async fn oidc_exchange_ticket(
         &extract_client_ip(&headers),
         "auth",
         ds,
-        "User authenticated via OIDC SSO",
+        "User authenticated via SSO",
         json!({
             "dataSource": ds,
             "provider": provider_name,
-            "authMethod": "oidc",
+            "authMethod": "sso",
         }),
     )
     .await;

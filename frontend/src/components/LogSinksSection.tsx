@@ -34,7 +34,7 @@ const EVENT_PRESETS = [
 function emptyConfig(type: LogSinkType): LogSinkConfig {
   if (type === 'syslog') {
     return {
-      host: 'wazuh.manager.local',
+      host: 'syslog.example.com',
       port: 514,
       transport: 'udp',
       format: 'rfc5424',
@@ -100,7 +100,7 @@ export function LogSinksSection() {
         <div>
           <h2 className="text-sm font-semibold text-ink-50">Log Forwarding &amp; SIEM Sinks</h2>
           <p className="mt-0.5 text-xs text-ink-400">
-            Forward tamper-evident audit events in real time to Wazuh, Splunk, Loki, or any HTTPS webhook / Syslog endpoint — configured directly from the Admin UI without restarting containers.
+            Forward tamper-evident audit events in real time to any SIEM, syslog collector, or HTTPS webhook endpoint — configured directly from the Admin UI without restarting containers.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -311,12 +311,12 @@ function LogSinkModal({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const applyPreset = (preset: 'wazuh' | 'webhook' | 'cef') => {
-    if (preset === 'wazuh') {
+  const applyPreset = (preset: 'syslog' | 'webhook' | 'cef') => {
+    if (preset === 'syslog') {
       setSinkType('syslog')
-      setName((n) => n || 'Wazuh Manager (RFC 5424)')
+      setName((n) => n || 'Syslog Collector (RFC 5424)')
       setConfig({
-        host: 'wazuh-manager',
+        host: 'syslog.example.com',
         port: 514,
         transport: 'udp',
         format: 'rfc5424',
@@ -416,10 +416,10 @@ function LogSinkModal({
             <span className="text-ink-400 mr-1">Quick preset:</span>
             <button
               type="button"
-              onClick={() => applyPreset('wazuh')}
+              onClick={() => applyPreset('syslog')}
               className="rounded bg-ink-850 px-2.5 py-1 text-ink-200 border hairline hover:border-avocado-500/40 hover:text-avocado-300"
             >
-              Wazuh RFC 5424
+              Syslog RFC 5424
             </button>
             <button
               type="button"
@@ -463,7 +463,7 @@ function LogSinkModal({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Wazuh Production"
+                placeholder="Primary SIEM Sink"
                 className="field text-xs"
               />
             </div>
@@ -551,7 +551,7 @@ function LogSinkModal({
                     required
                     value={config.host ?? ''}
                     onChange={(e) => updateCfg('host', e.target.value)}
-                    placeholder="wazuh-manager or 10.0.0.50"
+                    placeholder="syslog.example.com or 10.0.0.50"
                     className="field font-mono text-xs"
                   />
                 </div>
@@ -586,7 +586,7 @@ function LogSinkModal({
                     onChange={(e) => updateCfg('format', e.target.value)}
                     className="field text-xs"
                   >
-                    <option value="rfc5424">RFC 5424 (Wazuh compatible)</option>
+                    <option value="rfc5424">RFC 5424 (Standard Syslog)</option>
                     <option value="json">Structured JSON</option>
                     <option value="cef">ArcSight CEF</option>
                   </select>

@@ -8,6 +8,8 @@ pub mod identity;
 pub mod log_sinks;
 pub mod preferences;
 pub mod recents;
+pub mod saml;
+pub mod scim;
 pub mod security;
 pub mod sso;
 pub mod storage;

@@ -26,13 +26,12 @@ use crate::{
     state::AppState,
 };
 
-const MAX_SYNC_PAGES: usize = 20;
 const MAX_LDAP_ENTRIES: i32 = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentityProviderConfig {
-    // Shared / Authentik / OIDC
+    // OIDC / Shared
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -47,6 +46,21 @@ pub struct IdentityProviderConfig {
     pub username_claim: String,
     #[serde(default)]
     pub groups_claim: String,
+    // SAML 2.0 Service Provider
+    #[serde(default)]
+    pub idp_metadata_url: String,
+    #[serde(default)]
+    pub idp_entity_id: String,
+    #[serde(default)]
+    pub idp_sso_url: String,
+    #[serde(default)]
+    pub idp_certificate_pem: String,
+    #[serde(default)]
+    pub sp_entity_id: String,
+    #[serde(default)]
+    pub acs_url: String,
+    #[serde(default)]
+    pub groups_attribute: String,
     // LDAP / Active Directory
     #[serde(default)]
     pub hostname: String,
@@ -213,19 +227,6 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
         ));
     }
     match req.provider_type.as_str() {
-        "authentik" => {
-            if req.config.base_url.trim().is_empty() {
-                return Err(ApiError::BadRequest(
-                    "Authentik Base URL is required (e.g. http://authentik-server:9000).".into(),
-                ));
-            }
-            let url = req.config.base_url.trim();
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                return Err(ApiError::BadRequest(
-                    "Authentik Base URL must start with http:// or https://.".into(),
-                ));
-            }
-        }
         "oidc" => {
             if req.config.issuer_url.trim().is_empty() {
                 return Err(ApiError::BadRequest(
@@ -236,6 +237,34 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Err(ApiError::BadRequest(
                     "OIDC Issuer URL must start with http:// or https://.".into(),
+                ));
+            }
+        }
+        "saml" => {
+            let meta_url = req.config.idp_metadata_url.trim();
+            let sso_url = req.config.idp_sso_url.trim();
+            let cert_pem = req.config.idp_certificate_pem.trim();
+            if meta_url.is_empty() {
+                if sso_url.is_empty() {
+                    return Err(ApiError::BadRequest(
+                        "SAML IdP Metadata XML URL or IdP SSO URL is required.".into(),
+                    ));
+                }
+                if !sso_url.starts_with("http://") && !sso_url.starts_with("https://") {
+                    return Err(ApiError::BadRequest(
+                        "SAML IdP SSO URL must start with http:// or https://.".into(),
+                    ));
+                }
+                if cert_pem.is_empty() {
+                    return Err(ApiError::BadRequest(
+                        "SAML IdP X.509 signing certificate is required when Metadata XML URL is not set.".into(),
+                    ));
+                }
+                crate::routes::saml::parse_x509_certs_from_pem_or_b64(cert_pem)
+                    .map_err(ApiError::BadRequest)?;
+            } else if !meta_url.starts_with("http://") && !meta_url.starts_with("https://") {
+                return Err(ApiError::BadRequest(
+                    "SAML IdP Metadata XML URL must start with http:// or https://.".into(),
                 ));
             }
         }
@@ -257,7 +286,7 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
         }
         _ => {
             return Err(ApiError::BadRequest(
-                "Provider type must be authentik, ldap, or oidc.".into(),
+                "Provider type must be oidc, saml, or ldap.".into(),
             ));
         }
     }
@@ -531,8 +560,8 @@ pub async fn test_provider(
     let (row, cfg, secret) = load_provider_with_secret(&state, &id).await?;
 
     let result = match row.provider_type.as_str() {
-        "authentik" => test_authentik(&state, &cfg, &secret).await,
         "oidc" => test_oidc(&state, &cfg).await,
+        "saml" => crate::routes::saml::test_saml_provider(&state, &cfg).await,
         "ldap" => test_ldap(&cfg, &secret).await,
         other => Ok(ProviderTestResponse {
             ok: false,
@@ -542,55 +571,6 @@ pub async fn test_provider(
     }?;
 
     Ok(Json(result))
-}
-
-async fn test_authentik(
-    state: &AppState,
-    cfg: &IdentityProviderConfig,
-    token: &str,
-) -> ApiResult<ProviderTestResponse> {
-    let base = normalize_url(&cfg.base_url);
-    let url = format!("{base}/api/v3/core/users/?page_size=1");
-
-    let mut req = state.http.get(&url).timeout(Duration::from_secs(10));
-    if !token.trim().is_empty() {
-        req = req.bearer_auth(token.trim());
-    }
-
-    match req.send().await {
-        Ok(resp) if resp.status().is_success() => {
-            let body: Value = resp.json().await.unwrap_or_default();
-            let total_users = body
-                .pointer("/pagination/count")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            Ok(ProviderTestResponse {
-                ok: true,
-                message: format!("Connected to Authentik API ({total_users} users found)."),
-                details: json!({ "endpoint": url, "totalUsers": total_users }),
-            })
-        }
-        Ok(resp) => {
-            let status = resp.status();
-            let msg = if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-            {
-                "Authentik API reachable, but API token is missing or unauthorized.".to_string()
-            } else {
-                format!("Authentik API returned HTTP {status}.")
-            };
-            Ok(ProviderTestResponse {
-                ok: false,
-                message: msg,
-                details: json!({ "endpoint": url, "status": status.as_u16() }),
-            })
-        }
-        Err(err) => Ok(ProviderTestResponse {
-            ok: false,
-            message: format!("Failed to reach Authentik API: {err}"),
-            details: json!({ "endpoint": url }),
-        }),
-    }
 }
 
 async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<ProviderTestResponse> {
@@ -741,11 +721,10 @@ pub async fn sync_provider(
     let (row, cfg, secret) = load_provider_with_secret(&state, &id).await?;
 
     let sync_result = match row.provider_type.as_str() {
-        "authentik" => fetch_authentik_directory(&state, &cfg, &secret).await,
         "ldap" => fetch_ldap_directory(&cfg, &secret).await,
-        "oidc" => {
+        "oidc" | "saml" => {
             return Err(ApiError::BadRequest(
-                "Plain OpenID Connect does not expose a directory listing API. Use Just-in-Time provisioning on first login, or configure an Authentik API / LDAP provider to pre-sync users and groups."
+                "OIDC and SAML do not expose a directory pull API. Use Just-in-Time provisioning on login, configure SCIM 2.0 Provisioning for push sync & offboarding, or use LDAP / Active Directory for pull sync."
                     .into(),
             ));
         }
@@ -1075,139 +1054,6 @@ pub(crate) async fn upsert_guac_user(
     Ok((entity_id, true))
 }
 
-async fn fetch_authentik_directory(
-    state: &AppState,
-    cfg: &IdentityProviderConfig,
-    token: &str,
-) -> Result<(Vec<SyncedUserRecord>, Vec<String>), String> {
-    if token.trim().is_empty() {
-        return Err("Authentik API token is required to sync users and groups.".to_string());
-    }
-    let base = normalize_url(&cfg.base_url);
-
-    // 1. Fetch groups (pk -> name)
-    let mut group_names_by_pk: HashMap<String, String> = HashMap::new();
-    let mut all_groups: HashSet<String> = HashSet::new();
-    for page in 1..=MAX_SYNC_PAGES {
-        let url = format!("{base}/api/v3/core/groups/?page_size=200&page={page}");
-        let resp = state
-            .http
-            .get(&url)
-            .bearer_auth(token.trim())
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch Authentik groups: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Authentik groups API returned HTTP {}.", resp.status()));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid Authentik groups response: {e}"))?;
-        if let Some(results) = body.get("results").and_then(Value::as_array) {
-            for g in results {
-                let name = g.get("name").and_then(Value::as_str).unwrap_or("").trim();
-                let pk = g.get("pk").and_then(Value::as_str).unwrap_or("").trim();
-                if !name.is_empty() {
-                    all_groups.insert(name.to_string());
-                    if !pk.is_empty() {
-                        group_names_by_pk.insert(pk.to_string(), name.to_string());
-                    }
-                }
-            }
-        }
-        let has_next = body
-            .pointer("/pagination/next")
-            .and_then(Value::as_u64)
-            .is_some();
-        if !has_next {
-            break;
-        }
-    }
-
-    // 2. Fetch users
-    let mut users: Vec<SyncedUserRecord> = Vec::new();
-    for page in 1..=MAX_SYNC_PAGES {
-        let url = format!("{base}/api/v3/core/users/?page_size=200&page={page}");
-        let resp = state
-            .http
-            .get(&url)
-            .bearer_auth(token.trim())
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch Authentik users: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Authentik users API returned HTTP {}.", resp.status()));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid Authentik users response: {e}"))?;
-        if let Some(results) = body.get("results").and_then(Value::as_array) {
-            for u in results {
-                let username = u.get("username").and_then(Value::as_str).unwrap_or("").trim();
-                if username.is_empty() {
-                    continue;
-                }
-                let full_name = u
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let email = u
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let is_active = u.get("is_active").and_then(Value::as_bool).unwrap_or(true);
-
-                let mut user_groups: Vec<String> = Vec::new();
-                if let Some(g_objs) = u.get("groups_obj").and_then(Value::as_array) {
-                    for go in g_objs {
-                        if let Some(gn) = go.get("name").and_then(Value::as_str) {
-                            let trimmed = gn.trim();
-                            if !trimmed.is_empty() {
-                                user_groups.push(trimmed.to_string());
-                            }
-                        }
-                    }
-                } else if let Some(g_pks) = u.get("groups").and_then(Value::as_array) {
-                    for pk_val in g_pks {
-                        if let Some(pk) = pk_val.as_str() {
-                            if let Some(name) = group_names_by_pk.get(pk) {
-                                user_groups.push(name.clone());
-                            }
-                        }
-                    }
-                }
-
-                users.push(SyncedUserRecord {
-                    username: username.to_string(),
-                    full_name,
-                    email,
-                    disabled: !is_active,
-                    groups: user_groups,
-                });
-            }
-        }
-        let has_next = body
-            .pointer("/pagination/next")
-            .and_then(Value::as_u64)
-            .is_some();
-        if !has_next {
-            break;
-        }
-    }
-
-    let mut groups_vec: Vec<String> = all_groups.into_iter().collect();
-    groups_vec.sort();
-    Ok((users, groups_vec))
-}
-
 async fn fetch_ldap_directory(
     cfg: &IdentityProviderConfig,
     bind_password: &str,
@@ -1370,7 +1216,6 @@ async fn run_sync_for_provider(
     actor_ip: &str,
 ) -> ApiResult<ProviderSyncResponse> {
     let sync_result = match row.provider_type.as_str() {
-        "authentik" => fetch_authentik_directory(state, cfg, secret).await,
         "ldap" => fetch_ldap_directory(cfg, secret).await,
         other => {
             return Err(ApiError::BadRequest(format!(
@@ -1533,7 +1378,7 @@ async fn run_sync_for_provider(
     })
 }
 
-/// Periodically auto-sync enabled LDAP/Authentik providers whose `sync_interval_minutes > 0`
+/// Periodically auto-sync enabled LDAP providers whose `sync_interval_minutes > 0`
 /// is due, coordinated across HA replicas via a PostgreSQL transaction advisory lock.
 pub fn spawn_identity_autosync_task(state: AppState) {
     tokio::spawn(async move {
@@ -1559,7 +1404,7 @@ pub fn spawn_identity_autosync_task(state: AppState) {
                        created_by, updated_by, created_at, updated_at
                 FROM guac_ui_identity_providers
                 WHERE enabled = TRUE
-                  AND provider_type IN ('authentik', 'ldap')
+                  AND provider_type = 'ldap'
                   AND sync_interval_minutes > 0
                   AND (
                       last_sync_at IS NULL

@@ -42,7 +42,7 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
 - **UI-Controlled Protocol Policy**: Toggle which protocols (`ssh`, `rdp`, `vnc`, `telnet`, `kubernetes`) are allowed directly from **Settings → Security** (defaults to `ssh` & `rdp`, enforced in both UI and Rust gateway across all replicas via PostgreSQL `LISTEN/NOTIFY`).
 - **Settings & Administration (`/settings`)**:
   - **Security & Governance** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, idle timeout, access justification toggle, **Allowed Protocols** toggles, **Audit Log Retention** (`90–3650d`), **RBAC Role Groups** (`auditorGroups`, `socOperatorGroups`), and **Enforce SSO for non-admins**.
-  - **Identity & SSO** (`/settings/identity`, Admin): Live UI-managed **LDAP / Active Directory** login, **OpenID Connect (OIDC)** login buttons (Authorization Code + PKCE S256 + JWKS verification + JIT provisioning), and **Authentik API** directory sync with scheduled auto-sync — no container env vars or restarts required.
+  - **Identity & SSO** (`/settings/identity`, Admin): Vendor-neutral open standards only — **OpenID Connect (OIDC)** (Authorization Code + PKCE S256), **SAML 2.0 Service Provider** (cryptographic XML-DSig verification + SP Metadata XML), **LDAP / Active Directory** (live login + scheduled auto-sync), and **SCIM 2.0 Server** (`RFC 7643/7644` `/custom-api/scim/v2` for universal pre-sync & instant offboarding) — zero container env vars or restarts required.
   - **Branding & Theme** (`/settings/branding`, Admin): Custom logo, org identity, login banner, accent color presets (with WCAG-adaptive button contrast), and neutral/tinted surface palette.
   - **Preferences**: 15 display languages (official Guacamole translation bundles), IANA timezone selector, recent connections toggle & max count, default input method & OSK layout, default touch emulation mode, and password change.
   - **Active Sessions** (`/sessions`): Auto-refreshing live view of open sessions with KPI summary, elapsed timers, Join (when connectable), and individual or bulk Disconnect (with mandatory audit reason).
@@ -77,7 +77,9 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `guac_ui_access_grants` — short-lived, tunnel-bound session access justification grants.
 - `guac_ui_credentials` — AES-256-GCM encrypted Shared Accounts vault entries (passwords, SSH private keys, passphrases).
 - `guac_ui_connection_credentials` — live bindings between Guacamole connections and Shared Account vault IDs.
-- `guac_ui_identity_providers` — UI-managed Authentik API, LDAP/AD, and OIDC provider configs with AES-256-GCM encrypted secrets, auto-sync schedule, and sync status.
+- `guac_ui_identity_providers` — UI-managed OIDC, SAML 2.0, and LDAP/AD provider configs with AES-256-GCM encrypted secrets, auto-sync schedule, and sync status.
+- `guac_ui_saml_requests` — short-lived SAML `AuthnRequest` replay-protection table (`InResponseTo`).
+- `guac_ui_scim_tokens` & `guac_ui_scim_mappings` — SHA-256 hashed SCIM 2.0 bearer tokens and external ID mappings for universal push provisioning.
 - `guac_ui_log_sinks` — UI-managed webhook & syslog (UDP/TCP, RFC 5424/JSON/CEF) SIEM forwarding sinks with event filters, encrypted secrets, and delivery counters.
 - `guac_ui_oidc_states` & `guac_ui_oidc_tickets` — short-lived HA-safe PKCE/state and encrypted one-time login handoff tables for OIDC SSO.
 
@@ -97,7 +99,9 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `GET /custom-api/favorites`, `PUT /custom-api/favorites`, `DELETE /custom-api/favorites/*key` — per-user synced pinned targets
 - `GET /custom-api/audit/events`, `GET /custom-api/audit/verify`, `GET /custom-api/audit/export.csv`, `POST /custom-api/audit/session-access` — tamper-evident audit log, hash-chain verification, CSV export, and pre-session access grants
 - `POST /custom-api/sessions/keepalive` — explicit session idle-timer keepalive heartbeat
-- `GET /custom-api/auth/providers`, `GET /custom-api/auth/oidc/:id/login`, `GET /custom-api/auth/oidc/:id/callback`, `POST /custom-api/auth/oidc/exchange` — public OIDC PKCE SSO & LDAP login discovery endpoints
+- `GET /custom-api/auth/providers`, `GET /custom-api/auth/oidc/:id/{login,callback}`, `POST /custom-api/auth/oidc/exchange`, `GET /custom-api/auth/saml/:id/{metadata,login}`, `POST /custom-api/auth/saml/:id/acs` — public OIDC PKCE & SAML 2.0 SP SSO endpoints
+- `GET/POST /custom-api/scim/tokens`, `PUT/DELETE /custom-api/scim/tokens/:id` — SCIM 2.0 bearer token management (`ADMINISTER` required)
+- `GET /custom-api/scim/v2/{ServiceProviderConfig,ResourceTypes,Schemas}`, `GET/POST /custom-api/scim/v2/{Users,Groups}`, `GET/PUT/PATCH/DELETE /custom-api/scim/v2/{Users,Groups}/:id` — RFC 7643/7644 SCIM 2.0 server endpoints (Bearer token auth)
 - `GET/POST /custom-api/log-sinks`, `PUT/DELETE /custom-api/log-sinks/:id`, `POST /custom-api/log-sinks/:id/test` — UI-managed SIEM / log forwarding sink management & test delivery (`ADMINISTER` required)
 - `GET /custom-api/identity/status`, `GET/POST/PUT/DELETE /custom-api/identity/providers`, `POST /custom-api/identity/providers/:id/test`, `POST /custom-api/identity/providers/:id/sync` — Identity provider testing & directory sync (`ADMINISTER` required)
 - `GET /custom-api/storage/recordings`, `POST /custom-api/storage/recordings/purge` — recording volume disk health, footprint & expired session recording cleanup (`Auditor` / `ADMINISTER`)

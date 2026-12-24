@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchAuthProviders, oidcLoginUrl } from '../api/customApi'
+import { fetchAuthProviders, oidcLoginUrl, samlLoginUrl } from '../api/customApi'
 import { GuacamoleApiError } from '../api/http'
 import type { ExpectedField } from '../api/types'
 import { useAuth } from '../auth/useAuth'
@@ -411,7 +411,9 @@ export function LoginPage() {
               </form>
             )}
 
-            {(redirectFields.length > 0 || (authProviders?.oidcProviders.length ?? 0) > 0) && (
+            {(redirectFields.length > 0 ||
+              (authProviders?.oidcProviders.length ?? 0) > 0 ||
+              (authProviders?.samlProviders.length ?? 0) > 0) && (
               <div className={formFields.length ? 'mt-5 pt-5 border-t hairline space-y-2.5' : 'space-y-2.5'}>
                 {formFields.length > 0 && (
                   <div className="text-center text-[0.6875rem] uppercase tracking-wider text-ink-500">
@@ -420,12 +422,29 @@ export function LoginPage() {
                 )}
                 {(authProviders?.oidcProviders ?? []).map((provider) => (
                   <a
-                    key={provider.id}
+                    key={`oidc-${provider.id}`}
                     href={oidcLoginUrl(provider.id, destination)}
                     className="flex w-full items-center justify-center gap-2 rounded-lg bg-ink-800 px-4 py-2.5 text-xs font-medium text-ink-100 border hairline transition-colors hover:bg-ink-700"
                   >
                     <ShieldIcon className="w-3.5 h-3.5 text-avocado-400" />
                     <span>Sign in with {provider.name}</span>
+                    <span className="rounded bg-ink-900 px-1.5 py-0.5 font-mono text-[0.6rem] text-ink-400 border hairline">
+                      OIDC
+                    </span>
+                    <ExternalLinkIcon className="w-3.5 h-3.5 text-ink-400" />
+                  </a>
+                ))}
+                {(authProviders?.samlProviders ?? []).map((provider) => (
+                  <a
+                    key={`saml-${provider.id}`}
+                    href={samlLoginUrl(provider.id, destination)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-ink-800 px-4 py-2.5 text-xs font-medium text-ink-100 border hairline transition-colors hover:bg-ink-700"
+                  >
+                    <ShieldIcon className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Sign in with {provider.name}</span>
+                    <span className="rounded bg-ink-900 px-1.5 py-0.5 font-mono text-[0.6rem] text-ink-400 border hairline">
+                      SAML
+                    </span>
                     <ExternalLinkIcon className="w-3.5 h-3.5 text-ink-400" />
                   </a>
                 ))}
