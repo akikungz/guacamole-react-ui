@@ -862,6 +862,19 @@ pub async fn saml_login_start(
     Path(id): Path<String>,
     Query(query): Query<SamlLoginQuery>,
 ) -> Redirect {
+    let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     let row: Option<EnabledSamlProviderRow> = sqlx::query_as(
         r#"
         SELECT id, name, config
@@ -1061,6 +1074,18 @@ pub async fn saml_acs(
     body: Bytes,
 ) -> Redirect {
     let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     if body.len() > MAX_SAML_RESPONSE_BYTES {
         return sso_error_redirect("SAMLResponse payload exceeds maximum allowed size.");
     }

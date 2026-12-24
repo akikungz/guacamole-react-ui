@@ -134,18 +134,70 @@ pub fn extract_client_ip(headers: &HeaderMap) -> String {
     String::new()
 }
 
+pub async fn is_user_disabled_in_db(db: &sqlx::PgPool, username: &str) -> Result<bool, sqlx::Error> {
+    let disabled: Option<bool> = sqlx::query_scalar(
+        r#"
+        SELECT u.disabled
+        FROM guacamole_entity e
+        JOIN guacamole_user u ON u.entity_id = e.entity_id
+        WHERE e.type = 'USER' AND LOWER(e.name) = LOWER($1)
+        LIMIT 1
+        "#,
+    )
+    .bind(username)
+    .fetch_optional(db)
+    .await?;
+    Ok(disabled == Some(true))
+}
+
+pub async fn is_user_disabled_or_deleted_in_db(
+    db: &sqlx::PgPool,
+    username: &str,
+) -> Result<bool, sqlx::Error> {
+    let disabled: Option<bool> = sqlx::query_scalar(
+        r#"
+        SELECT u.disabled
+        FROM guacamole_entity e
+        JOIN guacamole_user u ON u.entity_id = e.entity_id
+        WHERE e.type = 'USER' AND LOWER(e.name) = LOWER($1)
+        LIMIT 1
+        "#,
+    )
+    .bind(username)
+    .fetch_optional(db)
+    .await?;
+    Ok(!matches!(disabled, Some(false)))
+}
+
 pub async fn evict_cached_token(state: &AppState, token: &str) {
     let token_hash = hash_token(token);
     {
         let mut cache = state.auth_cache.write().await;
         cache.remove(&token_hash);
     }
+    state
+        .mark_token_revoked(token_hash.clone(), Duration::from_secs(65 * 60))
+        .await;
     crate::cluster::broadcast_token_evict(state, &token_hash).await;
 }
 
-pub async fn verify_token_str(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
+pub async fn verify_token_str(
+    state: &AppState,
+    token: &str,
+    actor_ip: &str,
+) -> Result<AuthenticatedUser, ApiError> {
     let now = Instant::now();
     let token_hash = hash_token(token);
+    if state.is_token_revoked(&token_hash).await {
+        let revoke_url = format!("{}/api/tokens/{token}", state.config.guacamole_url);
+        let http = state.http.clone();
+        tokio::spawn(async move {
+            let _ = http.delete(&revoke_url).send().await;
+        });
+        return Err(ApiError::AccountDisabled(
+            "Session token has been revoked or account is disabled.".into(),
+        ));
+    }
     {
         let cache = state.auth_cache.read().await;
         if let Some(entry) = cache.get(&token_hash) {
@@ -157,15 +209,29 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
 
     // Re-validate the Guacamole token against Apache Guacamole's /api/tokens endpoint.
     let token_url = format!("{}/api/tokens", state.config.guacamole_url);
-    let resp = state
-        .http
-        .post(&token_url)
-        .form(&[("token", token)])
+    let mut req = state.http.post(&token_url).form(&[("token", token)]);
+    if !actor_ip.is_empty() {
+        req = req.header("x-forwarded-for", actor_ip);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| ApiError::UpstreamAuth(e.to_string()))?;
 
     if !resp.status().is_success() {
+        let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::UNAUTHORIZED
+        {
+            state
+                .mark_token_revoked(token_hash, Duration::from_secs(60))
+                .await;
+            let revoke_url = format!("{}/api/tokens/{token}", state.config.guacamole_url);
+            let http = state.http.clone();
+            tokio::spawn(async move {
+                let _ = http.delete(&revoke_url).send().await;
+            });
+        }
         return Err(ApiError::Unauthorized(
             "Invalid or expired Guacamole authentication token.".into(),
         ));
@@ -183,6 +249,25 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
     } else {
         raw_username
     };
+
+    if !is_anonymous {
+        let blocked = if auth.data_source == state.config.connection_data_source {
+            is_user_disabled_or_deleted_in_db(&state.db, &username).await
+        } else {
+            is_user_disabled_in_db(&state.db, &username).await
+        };
+        if matches!(blocked, Ok(true)) {
+            let revoke_url = format!("{}/api/tokens/{token}", state.config.guacamole_url);
+            let http = state.http.clone();
+            tokio::spawn(async move {
+                let _ = http.delete(&revoke_url).send().await;
+            });
+            evict_cached_token(state, token).await;
+            return Err(ApiError::AccountDisabled(
+                "This user account has been disabled or removed.".into(),
+            ));
+        }
+    }
 
     // Check effective system permissions across the user's primary / available data sources.
     let mut is_admin = false;
@@ -347,7 +432,8 @@ impl FromRequestParts<AppState> for AuthUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let token = extract_token(parts)?;
-        let user = verify_token_str(state, token).await?;
+        let actor_ip = extract_client_ip(&parts.headers);
+        let user = verify_token_str(state, token, &actor_ip).await?;
         Ok(AuthUser(user))
     }
 }

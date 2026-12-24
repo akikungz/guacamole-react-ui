@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuditorUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     models::{
         AuditEventDto, AuditEventPageDto, AuditVerifyResponse, SessionAccessGrantResponse,
         SessionAccessLogRequest,
@@ -308,6 +308,20 @@ pub async fn list_audit_events(
     }))
 }
 
+/// Return the first protocol from `protocols` that is not present in `allowed_protocols`.
+pub fn find_disallowed_protocol<'a>(
+    protocols: &'a [String],
+    allowed_protocols: &[String],
+) -> Option<&'a str> {
+    protocols.iter().map(String::as_str).find(|proto| {
+        let p = proto.trim();
+        !p.is_empty()
+            && !allowed_protocols
+                .iter()
+                .any(|allowed| allowed.trim().eq_ignore_ascii_case(p))
+    })
+}
+
 /// POST /custom-api/audit/session-access
 /// Records pre-session justification and mints a short-lived server-enforced tunnel grant.
 pub async fn log_session_access(
@@ -321,6 +335,67 @@ pub async fn log_session_access(
     let raw_token = extract_token_header(&headers)?;
     let token_hash = hash_token(raw_token);
     let actor_ip = extract_client_ip(&headers);
+
+    let policy = state.get_security_policy().await?;
+    let mut target_protocols: Vec<String> = Vec::new();
+    if let Some(proto) = payload.protocol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        target_protocols.push(proto.to_ascii_lowercase());
+    }
+    if payload.data_source.trim() == state.config.connection_data_source {
+        if payload.target_type == "c" {
+            if let Ok(conn_id) = payload.target_id.trim().parse::<i32>() {
+                if let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
+                    "SELECT LOWER(protocol) FROM guacamole_connection WHERE connection_id = $1",
+                )
+                .bind(conn_id)
+                .fetch_optional(&state.db)
+                .await
+                {
+                    target_protocols.push(db_proto);
+                }
+            }
+        } else if payload.target_type == "g" {
+            if let Ok(group_id) = payload.target_id.trim().parse::<i32>() {
+                if let Ok(db_protos) = sqlx::query_scalar::<_, String>(
+                    "SELECT DISTINCT LOWER(protocol) FROM guacamole_connection WHERE parent_id = $1",
+                )
+                .bind(group_id)
+                .fetch_all(&state.db)
+                .await
+                {
+                    target_protocols.extend(db_protos);
+                }
+            }
+        }
+    }
+    if let Some(disallowed) = find_disallowed_protocol(&target_protocols, &policy.allowed_protocols)
+    {
+        record_audit_event(
+            &state,
+            "SESSION_ACCESS_DENIED",
+            &user.username,
+            &actor_ip,
+            "connection",
+            &format!(
+                "{}:{}:{}",
+                payload.data_source.trim(),
+                payload.target_type,
+                payload.target_id.trim()
+            ),
+            "Blocked access grant: protocol disabled by organization policy",
+            json!({
+                "protocol": disallowed,
+                "dataSource": payload.data_source.trim(),
+                "targetType": payload.target_type,
+                "targetId": payload.target_id.trim(),
+            }),
+        )
+        .await;
+        return Err(ApiError::Forbidden(format!(
+            "Protocol '{}' is disabled by organization policy.",
+            disallowed.to_ascii_uppercase()
+        )));
+    }
 
     let event_id = format!("aud-{}", Uuid::new_v4());
     let grant_id = format!("grt-{}", Uuid::new_v4());
@@ -703,5 +778,17 @@ mod tests {
         assert_eq!(escape_csv_cell("-2+3"), "'-2+3");
         assert_eq!(escape_csv_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
         assert_eq!(escape_csv_cell("normal, \"quoted\""), "\"normal, \"\"quoted\"\"\"");
+    }
+
+    #[test]
+    fn detects_disallowed_protocols_for_single_and_group_targets() {
+        let allowed = vec!["ssh".to_string(), "rdp".to_string()];
+        assert_eq!(find_disallowed_protocol(&[], &allowed), None);
+        assert_eq!(find_disallowed_protocol(&["ssh".into(), "RDP".into()], &allowed), None);
+        assert_eq!(find_disallowed_protocol(&["vnc".into()], &allowed), Some("vnc"));
+        assert_eq!(
+            find_disallowed_protocol(&["ssh".into(), "telnet".into()], &allowed),
+            Some("telnet")
+        );
     }
 }

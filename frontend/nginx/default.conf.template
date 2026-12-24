@@ -9,6 +9,22 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# Unwrap trusted proxy hops (K8s Ingress, LoadBalancer, Docker, RFC1918/loopback)
+# at http scope so both rate-limiting zones and $remote_addr use the real client IP.
+set_real_ip_from 127.0.0.1;
+set_real_ip_from ::1;
+set_real_ip_from 10.0.0.0/8;
+set_real_ip_from 172.16.0.0/12;
+set_real_ip_from 192.168.0.0/16;
+set_real_ip_from fc00::/7;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+# Edge rate limiting for interactive auth and SCIM endpoints (per real client IP).
+limit_req_zone $binary_remote_addr zone=bastion_auth:10m rate=20r/m;
+limit_req_zone $binary_remote_addr zone=bastion_api:10m rate=30r/s;
+limit_req_status 429;
+
 server {
     listen 80;
     server_name _;
@@ -25,17 +41,6 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
-    # Unwrap trusted proxy hops (K8s Ingress, LoadBalancer, Docker, RFC1918/loopback)
-    # so $remote_addr reflects the real client IP while blocking untrusted spoofing.
-    set_real_ip_from 127.0.0.1;
-    set_real_ip_from ::1;
-    set_real_ip_from 10.0.0.0/8;
-    set_real_ip_from 172.16.0.0/12;
-    set_real_ip_from 192.168.0.0/16;
-    set_real_ip_from fc00::/7;
-    real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
-
     # Re-resolve Docker/container upstream DNS dynamically so recreating
     # custom-api never leaves nginx pinned to a stale container IP (HTTP 502).
     resolver ${NGINX_RESOLVER} valid=10s ipv6=off;
@@ -44,6 +49,31 @@ server {
     # Explicitly block legacy AngularJS Guacamole path
     location /guacamole {
         return 404;
+    }
+
+    # --- Auth & SCIM rate-limited edge routes -------------------------------
+    location /custom-api/auth/ {
+        limit_req zone=bastion_auth burst=20 nodelay;
+        proxy_pass $custom_api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_buffering off;
+    }
+
+    location /custom-api/scim/ {
+        limit_req zone=bastion_api burst=40 nodelay;
+        proxy_pass $custom_api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_buffering off;
     }
 
     # --- Companion Rust Bastion & Customization API -------------------------
@@ -56,6 +86,20 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 2s;
         proxy_buffering off;
+    }
+
+    location = /api/tokens {
+        limit_req zone=bastion_auth burst=20 nodelay;
+        proxy_pass $custom_api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
     }
 
     # --- Guacamole REST API (enforced & audited via custom-api) -------------

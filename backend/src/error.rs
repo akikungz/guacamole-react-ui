@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -12,6 +12,13 @@ pub enum ApiError {
     BadRequest(String),
     #[error("{0}")]
     Unauthorized(String),
+    #[error("{0}")]
+    AccountDisabled(String),
+    #[error("{message}")]
+    TooManyRequests {
+        message: String,
+        retry_after_secs: u64,
+    },
     #[error("{0}")]
     Forbidden(String),
     #[error("{0}")]
@@ -32,9 +39,17 @@ struct ErrorBody<'a> {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let mut retry_after: Option<u64> = None;
         let (status, code) = match &self {
             ApiError::BadRequest(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
             ApiError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+            ApiError::AccountDisabled(_) => (StatusCode::UNAUTHORIZED, "ACCOUNT_DISABLED"),
+            ApiError::TooManyRequests {
+                retry_after_secs, ..
+            } => {
+                retry_after = Some((*retry_after_secs).max(1));
+                (StatusCode::TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS")
+            }
             ApiError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             ApiError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
             ApiError::UpstreamAuth(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_AUTH_ERROR"),
@@ -53,7 +68,13 @@ impl IntoResponse for ApiError {
             other => other.to_string(),
         };
 
-        (status, Json(ErrorBody { error: message, code })).into_response()
+        let mut resp = (status, Json(ErrorBody { error: message, code })).into_response();
+        if let Some(secs) = retry_after {
+            if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+        }
+        resp
     }
 }
 

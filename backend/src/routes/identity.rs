@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AdminUser, extract_client_ip},
+    cluster::terminate_all_user_sessions,
     error::{ApiError, ApiResult},
     routes::{
         audit::record_audit_event,
@@ -790,11 +791,15 @@ pub async fn sync_provider(
     let mut users_created = 0usize;
     let mut users_updated = 0usize;
     let mut memberships_added = 0usize;
+    let mut disabled_users: Vec<String> = Vec::new();
 
     for u in &users {
         let username = u.username.trim();
         if username.is_empty() || username.len() > 128 {
             continue;
+        }
+        if u.disabled {
+            disabled_users.push(username.to_string());
         }
         let (entity_id, created) = upsert_guac_user(
             &mut tx,
@@ -870,11 +875,23 @@ pub async fn sync_provider(
 
     tx.commit().await?;
 
+    let actor_ip = extract_client_ip(&headers);
+    for uname in disabled_users {
+        terminate_all_user_sessions(
+            &state,
+            &uname,
+            &user.username,
+            &actor_ip,
+            "User disabled by directory sync",
+        )
+        .await;
+    }
+
     let _ = record_audit_event(
         &state,
         "IDENTITY_DIRECTORY_SYNCED",
         &user.username,
-        &extract_client_ip(&headers),
+        &actor_ip,
         "identity_provider",
         &row.name,
         "",
@@ -1276,11 +1293,15 @@ async fn run_sync_for_provider(
     let mut users_created = 0usize;
     let mut users_updated = 0usize;
     let mut memberships_added = 0usize;
+    let mut disabled_users: Vec<String> = Vec::new();
 
     for u in &users {
         let username = u.username.trim();
         if username.is_empty() || username.len() > 128 {
             continue;
+        }
+        if u.disabled {
+            disabled_users.push(username.to_string());
         }
         let (entity_id, created) = upsert_guac_user(
             &mut tx,
@@ -1344,6 +1365,17 @@ async fn run_sync_for_provider(
     .await?;
 
     tx.commit().await?;
+
+    for uname in disabled_users {
+        terminate_all_user_sessions(
+            state,
+            &uname,
+            actor,
+            actor_ip,
+            "User disabled by directory sync",
+        )
+        .await;
+    }
 
     record_audit_event(
         state,

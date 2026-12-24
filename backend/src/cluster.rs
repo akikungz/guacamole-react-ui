@@ -5,10 +5,12 @@ use std::{
 };
 
 use chrono::{DateTime, TimeZone, Utc};
+use serde_json::json;
 use sqlx::{FromRow, postgres::PgListener};
 
 use crate::{
     error::ApiResult,
+    routes::audit::record_audit_event,
     state::{ActiveTunnelTracker, AppState, now_epoch_ms},
 };
 
@@ -88,6 +90,7 @@ fn epoch_ms_to_utc(ms: u64) -> DateTime<Utc> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlMessage {
     Kill(String),
+    KillUser(String),
     Touch {
         token_hash: String,
         username: String,
@@ -97,8 +100,8 @@ pub enum ControlMessage {
     SinksInvalidate,
 }
 
-/// Parse a `pg_notify` control payload (`kill:<sid>`, `evict:<token_hash>`, `touch:<token_hash>:<username>`,
-/// `policy_invalidate`, `sinks_invalidate`).
+/// Parse a `pg_notify` control payload (`kill:<sid>`, `kill_user:<username>`, `evict:<token_hash>`,
+/// `touch:<token_hash>:<username>`, `policy_invalidate`, `sinks_invalidate`).
 pub fn parse_control_notification(payload: &str) -> Option<ControlMessage> {
     match payload.trim() {
         "policy_invalidate" => return Some(ControlMessage::PolicyInvalidate),
@@ -114,6 +117,14 @@ pub fn parse_control_notification(payload: &str) -> Option<ControlMessage> {
                 None
             } else {
                 Some(ControlMessage::Kill(sid.to_string()))
+            }
+        }
+        "kill_user" => {
+            let username = payload.strip_prefix("kill_user:")?.trim();
+            if username.is_empty() {
+                None
+            } else {
+                Some(ControlMessage::KillUser(username.to_string()))
             }
         }
         "evict" => {
@@ -316,6 +327,105 @@ pub async fn broadcast_sinks_invalidate(state: &AppState) {
     }
 }
 
+/// Immediately evict cached tokens, revoke pending access grants/SSO tickets, and terminate
+/// every active gateway tunnel owned by `username` across all replicas.
+pub async fn terminate_all_user_sessions(
+    state: &AppState,
+    username: &str,
+    actor: &str,
+    actor_ip: &str,
+    reason: &str,
+) -> usize {
+    let trimmed = username.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+
+    // 1. Evict and revoke all cached auth entries for this user locally.
+    state
+        .evict_and_revoke_user_tokens(trimmed, Duration::from_secs(65 * 60))
+        .await;
+
+    // 2. Immediately kill all matching local tunnels.
+    let mut killed_ids: Vec<String> = Vec::new();
+    {
+        let guard = state.active_tunnels.read().await;
+        for tracker in guard.values() {
+            if tracker.username.eq_ignore_ascii_case(trimmed) {
+                tracker.request_kill();
+                killed_ids.push(tracker.session_id.clone());
+            }
+        }
+    }
+
+    // 3. Mark matching cluster tunnels kill_requested in PostgreSQL.
+    match sqlx::query_as::<_, (String,)>(
+        r#"
+        UPDATE guac_ui_active_tunnels
+        SET kill_requested = TRUE
+        WHERE LOWER(username) = LOWER($1)
+          AND kill_requested = FALSE
+        RETURNING session_id
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_all(&state.db)
+    .await
+    {
+        Ok(rows) => {
+            for (sid,) in rows {
+                if !killed_ids.contains(&sid) {
+                    killed_ids.push(sid);
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, username = %trimmed, "Failed to flag user tunnels kill_requested in DB");
+        }
+    }
+
+    // 4. Delete pending access justification grants and one-time SSO handoff tickets.
+    let _ = sqlx::query("DELETE FROM guac_ui_access_grants WHERE LOWER(username) = LOWER($1)")
+        .bind(trimmed)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM guac_ui_oidc_tickets WHERE LOWER(username) = LOWER($1)")
+        .bind(trimmed)
+        .execute(&state.db)
+        .await;
+
+    // 5. Notify peer replicas to immediately evict auth cache and kill tunnels for this user.
+    let notify_payload = format!("kill_user:{trimmed}");
+    if let Err(err) = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(TUNNEL_CONTROL_CHANNEL)
+        .bind(&notify_payload)
+        .execute(&state.db)
+        .await
+    {
+        tracing::warn!(error = %err, username = %trimmed, "Failed to broadcast kill_user notification");
+    }
+
+    // 6. Emit tamper-evident audit records for each terminated tunnel session.
+    for sid in &killed_ids {
+        record_audit_event(
+            state,
+            "SESSION_TERMINATED",
+            actor,
+            actor_ip,
+            "session",
+            sid,
+            reason,
+            json!({
+                "terminatedUser": trimmed,
+                "via": "user-offboarding",
+            }),
+        )
+        .await;
+    }
+
+    killed_ids.len()
+}
+
 pub async fn list_cluster_active_tunnels(state: &AppState) -> Vec<ActiveTunnelRecord> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
@@ -402,6 +512,22 @@ async fn run_control_listener(state: &AppState) -> Result<(), sqlx::Error> {
                     tracker.request_kill();
                 }
             }
+            ControlMessage::KillUser(username) => {
+                state
+                    .evict_and_revoke_user_tokens(&username, Duration::from_secs(65 * 60))
+                    .await;
+                let guard = state.active_tunnels.read().await;
+                for tracker in guard.values() {
+                    if tracker.username.eq_ignore_ascii_case(&username) {
+                        tracing::info!(
+                            session_id = %tracker.session_id,
+                            username = %username,
+                            "Received remote kill_user notification"
+                        );
+                        tracker.request_kill();
+                    }
+                }
+            }
             ControlMessage::Touch {
                 token_hash,
                 username,
@@ -409,8 +535,13 @@ async fn run_control_listener(state: &AppState) -> Result<(), sqlx::Error> {
                 let _ = state.touch_user_tunnels(&token_hash, &username).await;
             }
             ControlMessage::Evict(token_hash) => {
-                let mut cache = state.auth_cache.write().await;
-                cache.remove(&token_hash);
+                {
+                    let mut cache = state.auth_cache.write().await;
+                    cache.remove(&token_hash);
+                }
+                state
+                    .mark_token_revoked(token_hash, Duration::from_secs(65 * 60))
+                    .await;
             }
             ControlMessage::PolicyInvalidate => {
                 state.invalidate_policy_cache().await;
@@ -517,6 +648,14 @@ mod tests {
             Some(ControlMessage::Kill("http:5678".into()))
         );
         assert_eq!(
+            parse_control_notification("kill_user:alice"),
+            Some(ControlMessage::KillUser("alice".into()))
+        );
+        assert_eq!(
+            parse_control_notification("kill_user:corp\\bob"),
+            Some(ControlMessage::KillUser("corp\\bob".into()))
+        );
+        assert_eq!(
             parse_control_notification("evict:deadbeef"),
             Some(ControlMessage::Evict("deadbeef".into()))
         );
@@ -556,6 +695,8 @@ mod tests {
         assert_eq!(parse_control_notification(""), None);
         assert_eq!(parse_control_notification("kill:"), None);
         assert_eq!(parse_control_notification("kill:   "), None);
+        assert_eq!(parse_control_notification("kill_user:"), None);
+        assert_eq!(parse_control_notification("kill_user:   "), None);
         assert_eq!(parse_control_notification("evict:"), None);
         assert_eq!(parse_control_notification("touch::"), None);
         assert_eq!(parse_control_notification("unknown:xyz"), None);

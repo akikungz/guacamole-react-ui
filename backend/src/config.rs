@@ -13,6 +13,14 @@ pub struct Config {
     pub guacamole_url: String,
     /// How long verified Guacamole tokens stay cached in memory.
     pub auth_cache_ttl_secs: u64,
+    /// Per-IP rate limit (requests per minute) for authentication endpoints.
+    pub auth_rate_limit_per_min: u32,
+    /// Consecutive failed auth attempts per (IP, username) before temporary lockout.
+    pub auth_lockout_threshold: u32,
+    /// Lockout duration in seconds once the auth failure threshold is reached.
+    pub auth_lockout_secs: u64,
+    /// Per-IP rate limit (requests per minute) for SCIM 2.0 endpoints.
+    pub scim_rate_limit_per_min: u32,
     /// Optional comma-separated CORS allowed origins (empty = same-origin / no permissive CORS).
     pub cors_origin: Option<String>,
     /// Optional SIEM HTTP webhook endpoint receiving signed audit event JSON payloads.
@@ -111,6 +119,22 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(30);
+        let auth_rate_limit_per_min = env::var("AUTH_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let auth_lockout_threshold = env::var("AUTH_LOCKOUT_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let auth_lockout_secs = env::var("AUTH_LOCKOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let scim_rate_limit_per_min = env::var("SCIM_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
         let cors_origin = env::var("CORS_ORIGIN")
             .ok()
             .map(|s| s.trim().to_string())
@@ -163,6 +187,10 @@ impl Config {
             pg_options,
             guacamole_url,
             auth_cache_ttl_secs,
+            auth_rate_limit_per_min,
+            auth_lockout_threshold,
+            auth_lockout_secs,
+            scim_rate_limit_per_min,
             cors_origin,
             audit_webhook_url,
             audit_syslog_addr,

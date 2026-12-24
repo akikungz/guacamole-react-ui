@@ -21,7 +21,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    auth::extract_client_ip,
+    auth::{extract_client_ip, is_user_disabled_in_db},
     error::{ApiError, ApiResult},
     routes::{
         audit::record_audit_event,
@@ -202,6 +202,11 @@ pub(crate) async fn jit_provision_user_and_groups(
     email: Option<&str>,
     groups: &[String],
 ) -> ApiResult<()> {
+    if is_user_disabled_in_db(&state.db, username).await? {
+        return Err(ApiError::Forbidden(
+            "This user account has been disabled by administrator or directory policy.".into(),
+        ));
+    }
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
     let (user_entity_id, _) = upsert_guac_user(&mut tx, username, full_name, email, false).await?;
     for g in groups {
@@ -223,6 +228,11 @@ pub async fn mint_guacamole_token_for_user(
     username: &str,
     actor_ip: &str,
 ) -> ApiResult<Value> {
+    if is_user_disabled_in_db(&state.db, username).await? {
+        return Err(ApiError::AccountDisabled(
+            "This user account has been disabled.".into(),
+        ));
+    }
     let url = format!("{}/api/tokens", state.config.guacamole_url);
     let mut req = state
         .http
@@ -640,6 +650,19 @@ pub async fn oidc_login_start(
     Path(id): Path<String>,
     Query(query): Query<OidcLoginQuery>,
 ) -> Redirect {
+    let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     let row: Option<EnabledProviderRow> = sqlx::query_as(
         r#"
         SELECT id, name, config, secret_encrypted
@@ -810,6 +833,18 @@ pub async fn oidc_callback(
     Query(query): Query<OidcCallbackQuery>,
 ) -> Redirect {
     let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     if let Some(err) = query.error {
         let msg = query
             .error_description
@@ -1071,6 +1106,20 @@ pub async fn oidc_exchange_ticket(
     headers: HeaderMap,
     Json(payload): Json<OidcExchangeRequest>,
 ) -> ApiResult<Json<Value>> {
+    let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if let Err(retry_after_secs) = state.rate_limiter.check_rate(
+        &format!("auth:{rate_ip}"),
+        state.config.auth_rate_limit_per_min,
+        Duration::from_secs(60),
+    ) {
+        return Err(ApiError::TooManyRequests {
+            message: format!(
+                "Too many SSO login attempts. Please wait {retry_after_secs} seconds and try again."
+            ),
+            retry_after_secs,
+        });
+    }
     let ticket = payload.ticket.trim();
     if ticket.is_empty() || ticket.len() > 256 {
         return Err(ApiError::BadRequest("Invalid SSO ticket.".into()));
@@ -1094,6 +1143,15 @@ pub async fn oidc_exchange_ticket(
     let raw_json = decrypt_secret(&state.config.vault_key, &encrypted)?;
     let auth_json: Value = serde_json::from_str(&raw_json)
         .map_err(|_| ApiError::Internal("Corrupted SSO ticket payload.".into()))?;
+    if is_user_disabled_in_db(&state.db, &username).await? {
+        if let Some(tok) = auth_json.get("authToken").and_then(Value::as_str) {
+            let revoke_url = format!("{}/api/tokens/{tok}", state.config.guacamole_url);
+            let _ = state.http.delete(&revoke_url).send().await;
+        }
+        return Err(ApiError::AccountDisabled(
+            "This user account has been disabled.".into(),
+        ));
+    }
     let ds = auth_json
         .get("dataSource")
         .and_then(Value::as_str)
@@ -1103,7 +1161,7 @@ pub async fn oidc_exchange_ticket(
         &state,
         "AUTH_LOGIN_SUCCESS",
         &username,
-        &extract_client_ip(&headers),
+        &actor_ip,
         "auth",
         ds,
         "User authenticated via SSO",

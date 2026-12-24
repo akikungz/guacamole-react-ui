@@ -137,13 +137,19 @@ pub struct AppState {
     pub proxy_http: Client,
     pub config: Arc<Config>,
     pub auth_cache: Arc<RwLock<HashMap<String, CachedAuth>>>,
+    pub revoked_tokens: Arc<RwLock<HashMap<String, Instant>>>,
     pub policy_cache: Arc<RwLock<Option<(SecurityPolicySnapshot, Instant)>>>,
     pub sinks_cache: Arc<RwLock<Option<(Vec<CachedLogSink>, Instant)>>>,
     pub active_tunnels: Arc<RwLock<HashMap<String, Arc<ActiveTunnelTracker>>>>,
+    pub rate_limiter: Arc<crate::ratelimit::RateLimiter>,
 }
 
 impl AppState {
     pub fn new(db: PgPool, config: Config) -> Self {
+        let rate_limiter = Arc::new(crate::ratelimit::RateLimiter::new(
+            config.auth_lockout_threshold,
+            config.auth_lockout_secs,
+        ));
         let instance_id = std::env::var("HOSTNAME")
             .ok()
             .map(|s| s.trim().to_string())
@@ -166,9 +172,11 @@ impl AppState {
             proxy_http,
             config: Arc::new(config),
             auth_cache: Arc::new(RwLock::new(HashMap::new())),
+            revoked_tokens: Arc::new(RwLock::new(HashMap::new())),
             policy_cache: Arc::new(RwLock::new(None)),
             sinks_cache: Arc::new(RwLock::new(None)),
             active_tunnels: Arc::new(RwLock::new(HashMap::new())),
+            rate_limiter,
         }
     }
 
@@ -243,6 +251,66 @@ impl AppState {
         *guard = None;
     }
 
+    pub async fn is_token_revoked(&self, token_hash: &str) -> bool {
+        let now = Instant::now();
+        let guard = self.revoked_tokens.read().await;
+        guard.get(token_hash).is_some_and(|exp| *exp > now)
+    }
+
+    pub async fn mark_token_revoked(&self, token_hash: String, ttl: Duration) {
+        let now = Instant::now();
+        let mut guard = self.revoked_tokens.write().await;
+        if guard.len() > 2048 {
+            guard.retain(|_, exp| *exp > now);
+        }
+        if guard.len() >= 8192 {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(token_hash, now + ttl);
+    }
+
+    pub async fn evict_and_revoke_user_tokens(&self, username: &str, ttl: Duration) -> usize {
+        let hashes: Vec<String> = {
+            let mut auth = self.auth_cache.write().await;
+            let matched: Vec<String> = auth
+                .iter()
+                .filter(|(_, v)| v.user.username.eq_ignore_ascii_case(username))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for h in &matched {
+                auth.remove(h);
+            }
+            matched
+        };
+        let count = hashes.len();
+        if count > 0 {
+            let now = Instant::now();
+            let mut rev = self.revoked_tokens.write().await;
+            if rev.len() > 2048 {
+                rev.retain(|_, exp| *exp > now);
+            }
+            for h in hashes {
+                if rev.len() >= 8192 {
+                    if let Some(oldest_key) = rev
+                        .iter()
+                        .min_by_key(|(_, exp)| **exp)
+                        .map(|(k, _)| k.clone())
+                    {
+                        rev.remove(&oldest_key);
+                    }
+                }
+                rev.insert(h, now + ttl);
+            }
+        }
+        count
+    }
+
     /// Refresh `last_input_ms` for all active tunnels belonging to the user/token.
     pub async fn touch_user_tunnels(&self, token_hash: &str, username: &str) -> usize {
         let guard = self.active_tunnels.read().await;
@@ -256,5 +324,68 @@ impl AppState {
             }
         }
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evicts_and_revokes_matching_user_tokens_case_insensitively() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let cfg = Config::from_env();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy_with(cfg.pg_options.clone());
+            let state = AppState::new(pool, cfg);
+            let exp = Instant::now() + Duration::from_secs(30);
+            {
+                let mut cache = state.auth_cache.write().await;
+                cache.insert(
+                    "tok-alice".into(),
+                    CachedAuth {
+                        user: AuthenticatedUser {
+                            username: "Alice".into(),
+                            data_source: "postgresql".into(),
+                            is_admin: false,
+                            is_auditor: false,
+                            is_soc_operator: false,
+                            can_manage_templates: false,
+                            is_anonymous: false,
+                            groups: vec![],
+                        },
+                        expires_at: exp,
+                    },
+                );
+                cache.insert(
+                    "tok-bob".into(),
+                    CachedAuth {
+                        user: AuthenticatedUser {
+                            username: "Bob".into(),
+                            data_source: "postgresql".into(),
+                            is_admin: false,
+                            is_auditor: false,
+                            is_soc_operator: false,
+                            can_manage_templates: false,
+                            is_anonymous: false,
+                            groups: vec![],
+                        },
+                        expires_at: exp,
+                    },
+                );
+            }
+
+            let evicted = state
+                .evict_and_revoke_user_tokens("alice", Duration::from_secs(60))
+                .await;
+            assert_eq!(evicted, 1);
+            assert!(state.is_token_revoked("tok-alice").await);
+            assert!(!state.is_token_revoked("tok-bob").await);
+            assert!(!state.auth_cache.read().await.contains_key("tok-alice"));
+            assert!(state.auth_cache.read().await.contains_key("tok-bob"));
+        });
     }
 }
