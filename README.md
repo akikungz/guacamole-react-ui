@@ -1,5 +1,7 @@
 # Guacamole React UI (Enterprise Bastion)
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust Bastion Enforcement & Audit Gateway** replacing Apache Guacamole's legacy AngularJS web interface. All REST API calls (`/api/*`), WebSocket/HTTP tunnels (`/websocket-tunnel`, `/tunnel`), and bastion customizations (`/custom-api/*`) are routed through `custom-api`, while Apache Guacamole itself remains isolated on internal Docker networks (legacy `/guacamole` returns `404`).
 
 ## Screenshots
@@ -189,6 +191,7 @@ cd frontend
 npm run dev       # Start Vite dev server proxying through custom-api
 npm run build     # Type-check (tsc -b) and build production bundle
 npm run lint      # Run ESLint
+npm test          # Run Vitest unit tests
 npm run preview   # Preview production build with proxy
 ```
 
@@ -198,3 +201,11 @@ Run backend unit tests inside `backend/`:
 cd backend
 cargo test        # Run Rust unit tests
 ```
+
+## License & Governance
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for copyright and upstream Apache Guacamole attributions.
+
+- [CHANGELOG.md](CHANGELOG.md) — Release history and upgrade highlights
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Branching model, local checks, and PR guidelines
+- [SECURITY.md](SECURITY.md) — Supported versions and private vulnerability reporting
