@@ -162,11 +162,13 @@ Use [`docker-compose.casaos.yml`](docker-compose.casaos.yml) (includes `x-casaos
 
 ### Deploying on Kubernetes (Kustomize)
 
-A starter pack with `base/`, `overlays/dev/` (NodePort `:30080`, RWO storage), and `overlays/prod/` (Ingress/TLS, NetworkPolicies, optional OIDC patch) is available under [`k8s/`](k8s/README.md):
+A starter pack with `base/`, `overlays/dev/` (NodePort `:30080`, RWO storage), `overlays/prod/` (Ingress/TLS, NetworkPolicies, optional OIDC patch), and `overlays/ha/` (CloudNativePG 3-instance Postgres HA + Guacamole Hot Active-Standby + multi-replica `custom-api`) is available under [`k8s/`](k8s/README.md):
 
 ```bash
 kubectl apply -k k8s/overlays/dev
 ```
+
+See [`k8s/HA-FAILOVER-TUNING.md`](k8s/HA-FAILOVER-TUNING.md) for failover tuning & measured 3-node benchmarks, and [`k8s/OPERATIONS.md`](k8s/OPERATIONS.md) for production backups (PITR), secret rotation, upgrades, and troubleshooting.
 
 ## Scripts
 

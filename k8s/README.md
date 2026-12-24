@@ -6,6 +6,9 @@ Deploy **Guacamole React UI (Enterprise Bastion)** onto Kubernetes (`kind`, `k3s
 
 ```text
 k8s/
+├── README.md                 # Deployment quick start (this file)
+├── HA-FAILOVER-TUNING.md     # Failover latency tuning, CNPG presets & measured benchmarks
+├── OPERATIONS.md             # Day-2 runbook: PITR backups, secret rotation, upgrades & troubleshooting
 ├── base/
 │   ├── kustomization.yaml    # Namespace, labels, and core manifests
 │   ├── namespace.yaml        # Namespace: guacamole-bastion
@@ -100,7 +103,15 @@ k3d cluster create bastion-ha --servers 3 --agents 0 \
   -v "/var/lib/k3d-bastion-record:/mnt/bastion-record@all" \
   --k3s-arg "--disable=traefik@server:*" --wait
 kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.31/releases/cnpg-1.31.0.yaml
+# Important for fast failover: scale CoreDNS and CNPG operator to >= 2 replicas
+kubectl -n kube-system scale deploy/coredns --replicas=2
+kubectl -n cnpg-system scale deploy/cnpg-controller-manager --replicas=2
 kubectl apply -k k8s/overlays/ha-dev
 ```
 
 Simulate a node crash with `docker stop <node-name>` (keep at least 2 of 3 servers running to preserve etcd quorum), observe automatic promotion of the PostgreSQL primary or Guacamole standby lease holder, and bring the node back with `docker start <node-name>`.
+
+## Documentation
+
+- [`HA-FAILOVER-TUNING.md`](HA-FAILOVER-TUNING.md) — HA architecture diagram, failover latency anatomy, CNPG/PostgreSQL/Nginx/Rust tuning presets, measured 3-node `k3d` benchmarks (`~2.6s` switchover, `4s` graceful node stop), and failover testing playbook.
+- [`OPERATIONS.md`](OPERATIONS.md) — Day-2 production runbook covering pre-flight checklist, Barman/S3 backups & PITR, secrets rotation, zero-downtime upgrades, health endpoints, and troubleshooting.

@@ -10,6 +10,7 @@ spec:
   instances: 3
   imageName: ghcr.io/cloudnative-pg/postgresql:16
   failoverDelay: 0
+  switchoverDelay: 5
   primaryUpdateStrategy: unsupervised
   startDelay: 30
   stopDelay: 30
@@ -24,11 +25,30 @@ spec:
         name: postgres-app-secret
   storage:
     size: 10Gi
-  # Optional RPO=0 synchronous replication (add at least 1 standby confirmation):
-  # postgresql:
-  #   synchronous:
-  #     method: any
-  #     number: 1
+  probes:
+    readiness:
+      periodSeconds: 3
+      failureThreshold: 2
+      timeoutSeconds: 2
+    liveness:
+      periodSeconds: 5
+      failureThreshold: 2
+      timeoutSeconds: 2
+      isolationCheck:
+        enabled: true
+        connectionTimeout: 1000
+        requestTimeout: 1000
+  postgresql:
+    parameters:
+      wal_receiver_timeout: "5s"
+      wal_sender_timeout: "5s"
+      tcp_keepalives_idle: "5"
+      tcp_keepalives_interval: "2"
+      tcp_keepalives_count: "2"
+    # Optional RPO=0 synchronous replication (add at least 1 standby confirmation):
+    # synchronous:
+    #   method: any
+    #   number: 1
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname

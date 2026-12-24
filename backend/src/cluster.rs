@@ -336,16 +336,16 @@ pub fn spawn_cluster_sync_task(state: AppState) {
             match run_control_listener(&listen_state).await {
                 Ok(()) => {}
                 Err(err) => {
-                    tracing::warn!(error = %err, "Cluster control listener disconnected; reconnecting in 2s");
+                    tracing::warn!(error = %err, "Cluster control listener disconnected; reconnecting in 1s");
                 }
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 
     // Task 2: Periodic heartbeat, kill-flag fallback polling, and dead-pod row cleanup.
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
             sync_local_tunnels_heartbeat(&state).await;
