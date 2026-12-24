@@ -57,7 +57,7 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
 ├── backend/                # Rust (Axum + SQLx) Bastion Gateway, migrations & Dockerfile
 ├── docker/                 # Core Postgres seed/init SQL & optional demo VNC target
 ├── k8s/                    # Kustomize manifests (base/, overlays/dev/, overlays/prod/, overlays/ha/)
-├── docs/                   # Screenshots & optional 3rd-party integrations (docs/integrations/)
+├── docs/                   # Hands-on deployment guide, screenshots & optional integrations (docs/integrations/)
 └── docker-compose*.yml     # Core 4-service stack (ui, custom-api, guacamole+guacd, postgres)
 ```
 
@@ -115,6 +115,8 @@ Authentication validates the caller's existing `Guacamole-Token` header directly
 - **Bastion Gateway & Companion API**: **Rust**, **Axum 0.8**, **SQLx 0.8** (PostgreSQL), **AES-GCM**, **Reqwest** (rustls)
 
 ## Quick Start (End-to-End Docker Stack)
+
+> For full pre-deployment checklists, step-by-step instructions across all 6 deployment modes (Docker Compose, GHCR, CasaOS, K8s Dev/Prod/HA), Day-1 Admin UI setup, and user/connection capacity sizing, see [`docs/DEPLOYMENT-GUIDE.md`](docs/DEPLOYMENT-GUIDE.md).
 
 The included `docker-compose.yml` spins up PostgreSQL (auto-initialized), `guacd` (non-root `1001:1001` recordings), Apache Guacamole 1.6.0 (internal networks only), the Rust `custom-api` bastion gateway, and the React UI behind nginx (`:8080`):
 

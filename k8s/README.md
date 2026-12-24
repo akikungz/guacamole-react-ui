@@ -58,7 +58,7 @@ Open `http://<node-ip>:30080` (or `kubectl -n guacamole-bastion port-forward svc
 3. **Review Ingress & DNS**:
    - Update the host and TLS secret (`bastion-tls`) in `k8s/overlays/prod/ingress.yaml`.
    - If your cluster CoreDNS uses a custom service name instead of `kube-dns.kube-system.svc.cluster.local`, override `NGINX_RESOLVER` in `configmap.yaml` (e.g. `10.96.0.10` on kubeadm or `10.43.0.10` on k3s).
-   - *(Optional)* Uncomment `- path: patch-oidc.yaml` in `k8s/overlays/prod/kustomization.yaml` to enable Authentik / OIDC SSO.
+   - *(Optional)* Configure **OpenID Connect (OIDC)**, **SAML 2.0**, **LDAP / Active Directory**, and **SCIM 2.0** directly from **Settings → Identity & SSO** in the Admin UI (no container env vars required; legacy `patch-oidc.yaml` remains only for Guacamole-level OIDC).
 
 4. **Preview & Apply**:
 
@@ -113,5 +113,6 @@ Simulate a node crash with `docker stop <node-name>` (keep at least 2 of 3 serve
 
 ## Documentation
 
+- [`../docs/DEPLOYMENT-GUIDE.md`](../docs/DEPLOYMENT-GUIDE.md) — Complete hands-on deployment & capacity sizing guide (Docker Compose, GHCR, CasaOS, K8s Dev/Prod/HA) with pre-deployment checklists, Day-1 Admin UI onboarding, and CPU/RAM/Disk/Network sizing by users & concurrent connections.
 - [`HA-FAILOVER-TUNING.md`](HA-FAILOVER-TUNING.md) — HA architecture diagram, failover latency anatomy, CNPG/PostgreSQL/Nginx/Rust tuning presets, measured 3-node `k3d` benchmarks (`~2.6s` switchover, `4s` graceful node stop), and failover testing playbook.
 - [`OPERATIONS.md`](OPERATIONS.md) — Day-2 production runbook covering pre-flight checklist, Barman/S3 backups & PITR, secrets rotation, zero-downtime upgrades, health endpoints, and troubleshooting.
