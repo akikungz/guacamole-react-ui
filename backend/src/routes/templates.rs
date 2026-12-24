@@ -253,7 +253,7 @@ pub async fn import_templates(
     }
 
     let mut tx = state.db.begin().await?;
-    let mut created = Vec::with_capacity(items.len());
+    let mut created = Vec::new();
 
     for item in items {
         let id = format!("tpl-{}", Uuid::new_v4());

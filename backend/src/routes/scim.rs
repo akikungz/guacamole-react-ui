@@ -1,7 +1,6 @@
 use axum::{
     Json,
-    body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -584,13 +583,13 @@ fn build_scim_group_json(
 fn make_random_password_pair() -> (Vec<u8>, Vec<u8>) {
     let salt_uuid = Uuid::new_v4();
     let pw_uuid = Uuid::new_v4();
-    let mut salt = [0u8; 32];
-    salt[..16].copy_from_slice(salt_uuid.as_bytes());
-    salt[16..].copy_from_slice(pw_uuid.as_bytes());
+    let mut salt = Vec::with_capacity(32);
+    salt.extend_from_slice(salt_uuid.as_bytes());
+    salt.extend_from_slice(pw_uuid.as_bytes());
     let mut hasher = Sha256::new();
     hasher.update(Uuid::new_v4().as_bytes());
-    hasher.update(salt);
-    (hasher.finalize().to_vec(), salt.to_vec())
+    hasher.update(&salt);
+    (hasher.finalize().to_vec(), salt)
 }
 
 // ---- SCIM 2.0 Discovery Endpoints -------------------------------------------
@@ -823,36 +822,95 @@ pub async fn get_user(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScimUserPayload {
+    #[serde(default)]
+    pub user_name: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub name: Option<Value>,
+    #[serde(default)]
+    pub emails: Option<Value>,
+    #[serde(default)]
+    pub active: Option<Value>,
+}
+
+impl ScimUserPayload {
+    fn display_name_value(&self) -> Option<String> {
+        extract_display_name_from_scim(&json!({
+            "displayName": self.display_name,
+            "name": self.name,
+        }))
+    }
+
+    fn email_value(&self) -> Option<String> {
+        extract_email_from_scim(&json!({
+            "emails": self.emails,
+        }))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScimGroupPayload {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub members: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ScimPatchOperation {
+    #[serde(default)]
+    pub op: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ScimPatchPayload {
+    #[serde(rename = "Operations", alias = "operations", default)]
+    pub operations: Vec<ScimPatchOperation>,
+}
+
 pub async fn create_user(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<ScimUserPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
         Err(resp) => return resp,
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload.");
     };
     let username = payload
-        .get("userName")
-        .and_then(Value::as_str)
+        .user_name
+        .as_deref()
         .map(str::trim)
         .unwrap_or("");
     if username.is_empty() || username.len() > 128 {
         return scim_error(StatusCode::BAD_REQUEST, "userName is required (1..128 chars).");
     }
     let external_id = payload
-        .get("externalId")
-        .and_then(Value::as_str)
+        .external_id
+        .as_deref()
         .map(str::trim)
         .unwrap_or("");
-    let full_name = extract_display_name_from_scim(&payload);
-    let email = extract_email_from_scim(&payload);
+    let full_name = payload.display_name_value();
+    let email = payload.email_value();
     let active = payload
-        .get("active")
+        .active
+        .as_ref()
         .and_then(parse_scim_bool)
         .unwrap_or(true);
     let disabled = !active;
@@ -955,7 +1013,7 @@ pub async fn replace_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    body: Bytes,
+    payload: Result<Json<ScimUserPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
@@ -964,31 +1022,31 @@ pub async fn replace_user(
     let Ok(entity_id) = id.parse::<i32>() else {
         return scim_error(StatusCode::NOT_FOUND, "User not found.");
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload.");
     };
     let Some(existing) = fetch_scim_user_by_id(&state, entity_id).await.ok().flatten() else {
         return scim_error(StatusCode::NOT_FOUND, "User not found.");
     };
 
     let next_username = payload
-        .get("userName")
-        .and_then(Value::as_str)
+        .user_name
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .unwrap_or(&existing.name)
         .to_string();
     let next_ext = payload
-        .get("externalId")
-        .and_then(Value::as_str)
+        .external_id
+        .as_deref()
         .map(str::trim)
         .unwrap_or(&existing.external_id)
         .to_string();
-    let next_full_name = extract_display_name_from_scim(&payload).or(existing.full_name.clone());
-    let next_email = extract_email_from_scim(&payload).or(existing.email_address.clone());
+    let next_full_name = payload.display_name_value().or(existing.full_name.clone());
+    let next_email = payload.email_value().or(existing.email_address.clone());
     let next_active = payload
-        .get("active")
+        .active
+        .as_ref()
         .and_then(parse_scim_bool)
         .unwrap_or(!existing.disabled);
     let next_disabled = !next_active;
@@ -1028,7 +1086,7 @@ pub async fn patch_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    body: Bytes,
+    payload: Result<Json<ScimPatchPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
@@ -1037,10 +1095,12 @@ pub async fn patch_user(
     let Ok(entity_id) = id.parse::<i32>() else {
         return scim_error(StatusCode::NOT_FOUND, "User not found.");
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM PatchOp payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM PatchOp payload.");
     };
+    if payload.operations.len() > 200 {
+        return scim_error(StatusCode::BAD_REQUEST, "Too many SCIM PatchOp operations (max 200).");
+    }
     let Some(existing) = fetch_scim_user_by_id(&state, entity_id).await.ok().flatten() else {
         return scim_error(StatusCode::NOT_FOUND, "User not found.");
     };
@@ -1052,75 +1112,73 @@ pub async fn patch_user(
     let mut email = existing.email_address.clone();
     let mut disabled = existing.disabled;
 
-    if let Some(ops) = payload.get("Operations").and_then(Value::as_array) {
-        for op in ops {
-            let op_name = op.get("op").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            let path = op.get("path").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-            let val = op.get("value").unwrap_or(&Value::Null);
-            if op_name == "remove" {
-                match path.as_str() {
-                    "displayname" | "name.formatted" => full_name = None,
-                    "emails" | "emails.value" => email = None,
-                    _ => {}
-                }
-                continue;
+    for op in &payload.operations {
+        let op_name = op.op.as_deref().unwrap_or("").to_ascii_lowercase();
+        let path = op.path.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        let val = op.value.as_ref().unwrap_or(&Value::Null);
+        if op_name == "remove" {
+            match path.as_str() {
+                "displayname" | "name.formatted" => full_name = None,
+                "emails" | "emails.value" => email = None,
+                _ => {}
             }
-            if !path.is_empty() {
-                match path.as_str() {
-                    "active" => {
-                        if let Some(b) = parse_scim_bool(val) {
-                            disabled = !b;
-                        }
+            continue;
+        }
+        if !path.is_empty() {
+            match path.as_str() {
+                "active" => {
+                    if let Some(b) = parse_scim_bool(val) {
+                        disabled = !b;
                     }
-                    "username" => {
-                        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
-                            username = s.to_string();
-                        }
+                }
+                "username" => {
+                    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
+                        username = s.to_string();
                     }
-                    "externalid" => {
-                        if let Some(s) = val.as_str() {
-                            external_id = s.trim().to_string();
-                        }
+                }
+                "externalid" => {
+                    if let Some(s) = val.as_str() {
+                        external_id = s.trim().to_string();
                     }
-                    "displayname" | "name.formatted" => {
-                        if let Some(s) = val.as_str() {
-                            full_name = Some(s.trim().to_string()).filter(|s| !s.is_empty());
-                        }
+                }
+                "displayname" | "name.formatted" => {
+                    if let Some(s) = val.as_str() {
+                        full_name = Some(s.trim().to_string()).filter(|s| !s.is_empty());
                     }
-                    "name.givenname" | "name.familyname" => {
-                        // Keep simple best-effort formatted name update when individual parts arrive.
-                        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            full_name = Some(match &full_name {
-                                Some(cur) if !cur.contains(s) => format!("{cur} {s}"),
-                                _ => s.to_string(),
-                            });
-                        }
+                }
+                "name.givenname" | "name.familyname" => {
+                    // Keep simple best-effort formatted name update when individual parts arrive.
+                    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        full_name = Some(match &full_name {
+                            Some(cur) if !cur.contains(s) => format!("{cur} {s}"),
+                            _ => s.to_string(),
+                        });
                     }
-                    p if p.starts_with("emails") => {
-                        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            email = Some(s.to_string());
-                        } else if let Some(em) = extract_email_from_scim(&json!({ "emails": val })) {
-                            email = Some(em);
-                        }
+                }
+                p if p.starts_with("emails") => {
+                    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        email = Some(s.to_string());
+                    } else if let Some(em) = extract_email_from_scim(&json!({ "emails": val })) {
+                        email = Some(em);
                     }
-                    _ => {}
                 }
-            } else if let Some(obj) = val.as_object() {
-                if let Some(a) = obj.get("active").and_then(parse_scim_bool) {
-                    disabled = !a;
-                }
-                if let Some(u) = obj.get("userName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
-                    username = u.to_string();
-                }
-                if let Some(e) = obj.get("externalId").and_then(Value::as_str) {
-                    external_id = e.trim().to_string();
-                }
-                if let Some(dn) = extract_display_name_from_scim(val) {
-                    full_name = Some(dn);
-                }
-                if let Some(em) = extract_email_from_scim(val) {
-                    email = Some(em);
-                }
+                _ => {}
+            }
+        } else if let Some(obj) = val.as_object() {
+            if let Some(a) = obj.get("active").and_then(parse_scim_bool) {
+                disabled = !a;
+            }
+            if let Some(u) = obj.get("userName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
+                username = u.to_string();
+            }
+            if let Some(e) = obj.get("externalId").and_then(Value::as_str) {
+                external_id = e.trim().to_string();
+            }
+            if let Some(dn) = extract_display_name_from_scim(val) {
+                full_name = Some(dn);
+            }
+            if let Some(em) = extract_email_from_scim(val) {
+                email = Some(em);
             }
         }
     }
@@ -1448,27 +1506,26 @@ fn extract_member_ids_from_value(val: &Value) -> Vec<i32> {
 pub async fn create_group(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<ScimGroupPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
         Err(resp) => return resp,
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload.");
     };
     let display_name = payload
-        .get("displayName")
-        .and_then(Value::as_str)
+        .display_name
+        .as_deref()
         .map(str::trim)
         .unwrap_or("");
     if display_name.is_empty() || display_name.len() > 128 {
         return scim_error(StatusCode::BAD_REQUEST, "displayName is required (1..128 chars).");
     }
     let external_id = payload
-        .get("externalId")
-        .and_then(Value::as_str)
+        .external_id
+        .as_deref()
         .map(str::trim)
         .unwrap_or("");
 
@@ -1494,7 +1551,7 @@ pub async fn create_group(
     let Ok((entity_id, group_id, _)) = upsert_guac_group(&mut tx, display_name).await else {
         return scim_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create group.");
     };
-    if let Some(members_val) = payload.get("members") {
+    if let Some(members_val) = payload.members.as_ref() {
         for member_id in extract_member_ids_from_value(members_val) {
             let _ = upsert_guac_membership(&mut tx, group_id, member_id).await;
         }
@@ -1541,7 +1598,7 @@ pub async fn replace_group(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    body: Bytes,
+    payload: Result<Json<ScimGroupPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
@@ -1550,24 +1607,23 @@ pub async fn replace_group(
     let Ok(entity_id) = id.parse::<i32>() else {
         return scim_error(StatusCode::NOT_FOUND, "Group not found.");
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM JSON payload.");
     };
     let Some(existing) = fetch_scim_group_by_id(&state, entity_id).await.ok().flatten() else {
         return scim_error(StatusCode::NOT_FOUND, "Group not found.");
     };
 
     let display_name = payload
-        .get("displayName")
-        .and_then(Value::as_str)
+        .display_name
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .unwrap_or(&existing.name)
         .to_string();
     let external_id = payload
-        .get("externalId")
-        .and_then(Value::as_str)
+        .external_id
+        .as_deref()
         .map(str::trim)
         .unwrap_or(&existing.external_id)
         .to_string();
@@ -1581,7 +1637,7 @@ pub async fn replace_group(
         .bind(&display_name)
         .execute(&mut *tx)
         .await;
-    if let Some(members_val) = payload.get("members") {
+    if let Some(members_val) = payload.members.as_ref() {
         let _ = sqlx::query("DELETE FROM guacamole_user_group_member WHERE user_group_id = $1")
             .bind(existing.user_group_id)
             .execute(&mut *tx)
@@ -1631,7 +1687,7 @@ pub async fn patch_group(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    body: Bytes,
+    payload: Result<Json<ScimPatchPayload>, JsonRejection>,
 ) -> Response {
     let (actor, actor_ip) = match authenticate_scim_bearer(&state, &headers).await {
         Ok(ok) => ok,
@@ -1640,10 +1696,12 @@ pub async fn patch_group(
     let Ok(entity_id) = id.parse::<i32>() else {
         return scim_error(StatusCode::NOT_FOUND, "Group not found.");
     };
-    let payload: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM PatchOp payload."),
+    let Ok(Json(payload)) = payload else {
+        return scim_error(StatusCode::BAD_REQUEST, "Malformed SCIM PatchOp payload.");
     };
+    if payload.operations.len() > 200 {
+        return scim_error(StatusCode::BAD_REQUEST, "Too many SCIM PatchOp operations (max 200).");
+    }
     let Some(existing) = fetch_scim_group_by_id(&state, entity_id).await.ok().flatten() else {
         return scim_error(StatusCode::NOT_FOUND, "Group not found.");
     };
@@ -1656,16 +1714,34 @@ pub async fn patch_group(
         Err(_) => return scim_error(StatusCode::INTERNAL_SERVER_ERROR, "Database error."),
     };
 
-    if let Some(ops) = payload.get("Operations").and_then(Value::as_array) {
-        for op in ops {
-            let op_name = op.get("op").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            let raw_path = op.get("path").and_then(Value::as_str).unwrap_or("").trim();
-            let path = raw_path.to_ascii_lowercase();
-            let val = op.get("value").unwrap_or(&Value::Null);
+    for op in &payload.operations {
+        let op_name = op.op.as_deref().unwrap_or("").to_ascii_lowercase();
+        let raw_path = op.path.as_deref().unwrap_or("").trim();
+        let path = raw_path.to_ascii_lowercase();
+        let val = op.value.as_ref().unwrap_or(&Value::Null);
 
-            if op_name == "remove" {
-                if let Some(filter_mid) = extract_member_filter_id(raw_path) {
-                    if let Ok(mid) = filter_mid.parse::<i32>() {
+        if op_name == "remove" {
+            if let Some(filter_mid) = extract_member_filter_id(raw_path) {
+                if let Ok(mid) = filter_mid.parse::<i32>() {
+                    let _ = sqlx::query(
+                        "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1 AND member_entity_id = $2",
+                    )
+                    .bind(existing.user_group_id)
+                    .bind(mid)
+                    .execute(&mut *tx)
+                    .await;
+                }
+            } else if path == "members" {
+                let ids = extract_member_ids_from_value(val);
+                if ids.is_empty() {
+                    let _ = sqlx::query(
+                        "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1",
+                    )
+                    .bind(existing.user_group_id)
+                    .execute(&mut *tx)
+                    .await;
+                } else {
+                    for mid in ids {
                         let _ = sqlx::query(
                             "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1 AND member_entity_id = $2",
                         )
@@ -1674,39 +1750,41 @@ pub async fn patch_group(
                         .execute(&mut *tx)
                         .await;
                     }
-                } else if path == "members" {
-                    let ids = extract_member_ids_from_value(val);
-                    if ids.is_empty() {
-                        let _ = sqlx::query(
-                            "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1",
-                        )
-                        .bind(existing.user_group_id)
-                        .execute(&mut *tx)
-                        .await;
-                    } else {
-                        for mid in ids {
-                            let _ = sqlx::query(
-                                "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1 AND member_entity_id = $2",
-                            )
-                            .bind(existing.user_group_id)
-                            .bind(mid)
-                            .execute(&mut *tx)
-                            .await;
-                        }
-                    }
                 }
-                continue;
             }
+            continue;
+        }
 
-            if path == "displayname" {
-                if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
-                    display_name = s.to_string();
-                }
-            } else if path == "externalid" {
-                if let Some(s) = val.as_str() {
-                    external_id = s.trim().to_string();
-                }
-            } else if path == "members" {
+        if path == "displayname" {
+            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
+                display_name = s.to_string();
+            }
+        } else if path == "externalid" {
+            if let Some(s) = val.as_str() {
+                external_id = s.trim().to_string();
+            }
+        } else if path == "members" {
+            if op_name == "replace" {
+                let _ = sqlx::query(
+                    "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1",
+                )
+                .bind(existing.user_group_id)
+                .execute(&mut *tx)
+                .await;
+            }
+            for mid in extract_member_ids_from_value(val) {
+                let _ = upsert_guac_membership(&mut tx, existing.user_group_id, mid).await;
+            }
+        } else if path.is_empty()
+            && let Some(obj) = val.as_object()
+        {
+            if let Some(s) = obj.get("displayName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
+                display_name = s.to_string();
+            }
+            if let Some(s) = obj.get("externalId").and_then(Value::as_str) {
+                external_id = s.trim().to_string();
+            }
+            if let Some(members_val) = obj.get("members") {
                 if op_name == "replace" {
                     let _ = sqlx::query(
                         "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1",
@@ -1715,31 +1793,10 @@ pub async fn patch_group(
                     .execute(&mut *tx)
                     .await;
                 }
-                for mid in extract_member_ids_from_value(val) {
+                for mid in extract_member_ids_from_value(members_val) {
                     let _ = upsert_guac_membership(&mut tx, existing.user_group_id, mid).await;
                 }
-            } else if path.is_empty()
-                && let Some(obj) = val.as_object() {
-                    if let Some(s) = obj.get("displayName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
-                        display_name = s.to_string();
-                    }
-                    if let Some(s) = obj.get("externalId").and_then(Value::as_str) {
-                        external_id = s.trim().to_string();
-                    }
-                    if let Some(members_val) = obj.get("members") {
-                        if op_name == "replace" {
-                            let _ = sqlx::query(
-                                "DELETE FROM guacamole_user_group_member WHERE user_group_id = $1",
-                            )
-                            .bind(existing.user_group_id)
-                            .execute(&mut *tx)
-                            .await;
-                        }
-                        for mid in extract_member_ids_from_value(members_val) {
-                            let _ = upsert_guac_membership(&mut tx, existing.user_group_id, mid).await;
-                        }
-                    }
-                }
+            }
         }
     }
 
@@ -1891,5 +1948,28 @@ mod tests {
         assert_eq!(grp["id"], "3");
         assert_eq!(grp["members"][0]["value"], "7");
         assert_eq!(grp["members"][0]["display"], "alice");
+    }
+
+    #[test]
+    fn deserializes_typed_scim_user_and_patch_payloads() {
+        let user: ScimUserPayload = serde_json::from_value(json!({
+            "userName": "alice",
+            "externalId": "ext-1",
+            "name": { "formatted": "Alice Smith" },
+            "emails": [{ "value": "alice@example.com", "primary": true }],
+            "active": "False"
+        }))
+        .unwrap();
+        assert_eq!(user.user_name.as_deref(), Some("alice"));
+        assert_eq!(user.display_name_value().as_deref(), Some("Alice Smith"));
+        assert_eq!(user.email_value().as_deref(), Some("alice@example.com"));
+        assert_eq!(user.active.as_ref().and_then(parse_scim_bool), Some(false));
+
+        let patch: ScimPatchPayload = serde_json::from_value(json!({
+            "Operations": [{ "op": "Replace", "path": "active", "value": "False" }]
+        }))
+        .unwrap();
+        assert_eq!(patch.operations.len(), 1);
+        assert_eq!(patch.operations[0].path.as_deref(), Some("active"));
     }
 }

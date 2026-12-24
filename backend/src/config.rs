@@ -61,10 +61,7 @@ fn parse_group_list(var_name: &str, default: &str) -> Vec<String> {
 }
 
 fn derive_vault_key(material: &str) -> [u8; 32] {
-    let digest = Sha256::digest(material.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
+    Sha256::digest(material.as_bytes()).into()
 }
 
 fn build_pg_options(
