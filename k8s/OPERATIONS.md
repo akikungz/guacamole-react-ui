@@ -154,3 +154,16 @@ kubectl -n guacamole-bastion rollout status deploy/ui deploy/custom-api deploy/g
 | **`Endpoints/guacamole` is empty** | `guacamole` pod failing `httpGet /guacamole/` readiness, or `leader-elector` missing RBAC | Check `kubectl -n guacamole-bastion logs -l app.kubernetes.io/component=guacamole -c leader-elector --tail 40` and `kubectl -n guacamole-bastion get lease guacamole-active -o yaml`. |
 | **`custom-api` stuck in `Init:apply-guac-schema`** | `postgres-rw` unreachable or `bastion-secrets` password differs from `postgres-app-secret` | Check `kubectl -n guacamole-bastion logs -l app.kubernetes.io/component=custom-api -c apply-guac-schema`. Ensure both secrets share the exact same DB password. |
 | **`k3d` / `k3s` fails in unprivileged Proxmox LXC (`open /dev/kmsg`)** | Missing `/dev/kmsg` and UserNS restrictions inside LXC | Pass `--k3s-arg "--kubelet-arg=feature-gates=KubeletInUserNamespace=true@all"` and `--k3s-arg "--kube-proxy-arg=conntrack-max-per-core=0@all"` (or symlink `/dev/kmsg -> /dev/console` where permitted). |
+
+---
+
+## 7. Preserving Real Client IPs in Audit Logs
+
+By default, Kubernetes Services (`externalTrafficPolicy: Cluster`) SNAT incoming traffic to a node's internal Pod-CIDR IP (`10.42.x.x`), which hides the real client IP in the Audit Log and session history.
+
+- **NodePort overlays (`dev`, `ha-dev`)**: `Service/ui` sets `externalTrafficPolicy: Local` (with `ui` `replicas: 3` in `ha-dev` so every node has a local pod). Note that local Docker-based clusters (`k3d` / `kind`) still perform one host-bridge NAT hop outside K8s.
+- **Production Ingress (`prod`, `ha`)**:
+  1. Set `externalTrafficPolicy: Local` on your Ingress Controller's `LoadBalancer` / `NodePort` Service.
+  2. Enable forwarded headers on the Ingress Controller (e.g., `use-forwarded-headers: "true"` for `ingress-nginx`).
+  3. The `ui` Nginx container runs `real_ip_recursive on` across RFC1918/loopback proxy CIDRs and forwards the unwrapped `X-Real-IP` to `custom-api`.
+- **External Reverse Proxy / Cloudflare**: Put your proxy's CIDR in `set_real_ip_from` inside `frontend/nginx/default.conf.template` (or ensure your Ingress terminates Cloudflare's `CF-Connecting-IP` into `X-Forwarded-For`).

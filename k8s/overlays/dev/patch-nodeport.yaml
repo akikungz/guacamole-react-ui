@@ -4,6 +4,7 @@ metadata:
   name: ui
 spec:
   type: NodePort
+  externalTrafficPolicy: Local
   ports:
     - name: http
       port: 80

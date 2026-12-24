@@ -10,6 +10,7 @@ metadata:
   name: ui
 spec:
   type: NodePort
+  externalTrafficPolicy: Local
   ports:
     - name: http
       port: 80
@@ -47,6 +48,8 @@ kind: Deployment
 metadata:
   name: ui
 spec:
+  # Run 1 ui pod per k3d node so externalTrafficPolicy: Local drops zero NodePort requests.
+  replicas: 3
   template:
     spec:
       containers:

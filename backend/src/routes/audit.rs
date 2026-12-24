@@ -439,7 +439,10 @@ pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
                 };
             }
         } else if let (Some(p_seq), Some(p_hash)) = (last_seq, last_hash.as_ref()) {
-            if row.seq != p_seq + 1 || &row.prev_hash != p_hash {
+            // Require strictly increasing seq and exact cryptographic prev_hash link.
+            // Allowing seq > p_seq avoids false-positives on historical PostgreSQL SEQUENCE
+            // WAL gaps caused by failovers while still detecting any deleted/modified row.
+            if row.seq <= p_seq || &row.prev_hash != p_hash {
                 return AuditVerifyResponse {
                     valid: false,
                     checked_count: idx + 1,
@@ -667,6 +670,12 @@ mod tests {
         assert_eq!(ok.checked_count, 2);
         assert_eq!(ok.head_hash.as_deref(), Some(r2.event_hash.as_str()));
 
+        // Historical failover sequence gap (1 -> 34) with valid prev_hash must STILL pass
+        let r34 = make_row(34, "dave", &r1.event_hash);
+        let gapped = verify_chain_rows(&[r1.clone(), r34]);
+        assert!(gapped.valid);
+        assert_eq!(gapped.checked_count, 2);
+
         // Tamper actor on r1 without updating hash -> must fail at seq 1
         let mut tampered = r1.clone();
         tampered.actor = "mallory".into();
@@ -674,11 +683,17 @@ mod tests {
         assert!(!bad.valid);
         assert_eq!(bad.broken_at_seq, Some(1));
 
-        // Sequence gap -> must fail at seq 3
-        let r3 = make_row(3, "carol", &r1.event_hash);
-        let gap = verify_chain_rows(&[r1, r3]);
-        assert!(!gap.valid);
-        assert_eq!(gap.broken_at_seq, Some(3));
+        // Deleted middle row (r3 links to deleted r2, not r1) -> must fail at seq 3
+        let r3 = make_row(3, "carol", &r2.event_hash);
+        let deleted = verify_chain_rows(&[r1.clone(), r3]);
+        assert!(!deleted.valid);
+        assert_eq!(deleted.broken_at_seq, Some(3));
+
+        // Duplicate/non-increasing seq -> must fail
+        let dup = make_row(1, "eve", &r1.event_hash);
+        let bad_seq = verify_chain_rows(&[r1, dup]);
+        assert!(!bad_seq.valid);
+        assert_eq!(bad_seq.broken_at_seq, Some(1));
     }
 
     #[test]

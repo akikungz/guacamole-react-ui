@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
@@ -7,6 +7,7 @@ import {
   fetchRecordingStorage,
   purgeExpiredRecordings,
 } from '../../api/customApi'
+import { getUserGroups } from '../../api/endpoints'
 import { useSession } from '../../auth/useAuth'
 import {
   AlertTriangleIcon,
@@ -20,6 +21,7 @@ import {
   TrashIcon,
   UsersIcon,
 } from '../../components/Icons'
+import { MultiSelectCombobox } from '../../components/MultiSelectCombobox'
 import { SessionWatermark } from '../../components/SessionWatermark'
 import {
   DEFAULT_RECORDING_PATH,
@@ -69,15 +71,6 @@ const AUDIT_RETENTION_PRESETS = [
   { value: 3650, label: '10y' },
 ]
 
-function parseGroupListInput(text: string): string[] {
-  const out: string[] = []
-  for (const raw of text.split(',')) {
-    const val = raw.trim().toLowerCase()
-    if (val && !out.includes(val)) out.push(val)
-  }
-  return out
-}
-
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -101,9 +94,29 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
   const [purging, setPurging] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
-  const [auditorGroupsText, setAuditorGroupsText] = useState(() => policy.auditorGroups.join(', '))
-  const [socGroupsText, setSocGroupsText] = useState(() => policy.socOperatorGroups.join(', '))
-  const [groupsDirty, setGroupsDirty] = useState(false)
+
+  const defaultDs =
+    session.availableDataSources.find((d) => !d.endsWith('-shared')) ?? session.dataSource
+
+  const userGroupsQuery = useQuery({
+    queryKey: ['user-groups-options', defaultDs],
+    queryFn: () => getUserGroups(defaultDs),
+    enabled: isAdmin && Boolean(defaultDs),
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  const groupOptions = useMemo(
+    () =>
+      Object.values(userGroupsQuery.data ?? {})
+        .map((g) => ({
+          value: g.identifier,
+          label: g.identifier,
+          meta: g.attributes?.disabled === 'true' ? 'disabled' : undefined,
+        }))
+        .sort((a, b) => a.value.localeCompare(b.value)),
+    [userGroupsQuery.data],
+  )
 
   const capsQuery = useQuery({
     queryKey: ['custom-api-capabilities'],
@@ -112,9 +125,6 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     staleTime: 30_000,
     retry: false,
   })
-
-  const effectiveAuditorGroupsText = groupsDirty ? auditorGroupsText : policy.auditorGroups.join(', ')
-  const effectiveSocGroupsText = groupsDirty ? socGroupsText : policy.socOperatorGroups.join(', ')
 
   const storageQuery = useQuery({
     queryKey: ['recording-storage'],
@@ -159,16 +169,7 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     setSaving(true)
     setNotice(null)
     try {
-      const nextAuditorGroups = parseGroupListInput(effectiveAuditorGroupsText)
-      const nextSocGroups = parseGroupListInput(effectiveSocGroupsText)
-      const saved = await saveSecurityPolicyToServer({
-        ...policy,
-        auditorGroups: nextAuditorGroups,
-        socOperatorGroups: nextSocGroups,
-      })
-      setAuditorGroupsText(saved.auditorGroups.join(', '))
-      setSocGroupsText(saved.socOperatorGroups.join(', '))
-      setGroupsDirty(false)
+      await saveSecurityPolicyToServer(policy)
       setDirty(false)
       void qc.invalidateQueries({ queryKey: ['recording-storage'] })
       void qc.invalidateQueries({ queryKey: ['identity-status'] })
@@ -231,10 +232,7 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     setSaving(true)
     setNotice(null)
     try {
-      const reset = await resetSecurityPolicy()
-      setAuditorGroupsText(reset.auditorGroups.join(', '))
-      setSocGroupsText(reset.socOperatorGroups.join(', '))
-      setGroupsDirty(false)
+      await resetSecurityPolicy()
       setDirty(false)
       void qc.invalidateQueries({ queryKey: ['recording-storage'] })
       void qc.invalidateQueries({ queryKey: ['identity-status'] })
@@ -896,39 +894,39 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-1">
               <div>
                 <label htmlFor="rbac-auditor-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  Auditor Role Groups (comma-separated)
+                  Auditor Role Groups
                 </label>
-                <input
+                <MultiSelectCombobox
                   id="rbac-auditor-groups"
-                  type="text"
-                  value={effectiveAuditorGroupsText}
-                  onChange={(e) => {
-                    setAuditorGroupsText(e.target.value)
-                    setGroupsDirty(true)
-                    setDirty(true)
-                  }}
-                  placeholder="bastion-auditors, auditors"
-                  className="field py-2 text-xs font-mono"
+                  value={policy.auditorGroups}
+                  onChange={(next) => applyDraft({ auditorGroups: next })}
+                  options={groupOptions}
+                  lowercaseValues
+                  allowCustom
+                  disabled={isReadOnlyApi}
+                  placeholder="Select or type group…"
+                  emptyMessage="No groups yet — type a group name and press Enter."
+                  unknownTagHint="Pre-configured group (not created or synced yet)"
                 />
                 <p className="mt-1 text-[0.65rem] text-ink-500">
-                  Read-only access to Audit Log, Session History &amp; Recordings.
+                  Read-only access to Audit Log, Session History &amp; Recordings. Dashed tags are pre-configured before sync.
                 </p>
               </div>
               <div>
                 <label htmlFor="rbac-soc-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  SOC Operator Groups (comma-separated)
+                  SOC Operator Groups
                 </label>
-                <input
+                <MultiSelectCombobox
                   id="rbac-soc-groups"
-                  type="text"
-                  value={effectiveSocGroupsText}
-                  onChange={(e) => {
-                    setSocGroupsText(e.target.value)
-                    setGroupsDirty(true)
-                    setDirty(true)
-                  }}
-                  placeholder="bastion-soc, soc-operators"
-                  className="field py-2 text-xs font-mono"
+                  value={policy.socOperatorGroups}
+                  onChange={(next) => applyDraft({ socOperatorGroups: next })}
+                  options={groupOptions}
+                  lowercaseValues
+                  allowCustom
+                  disabled={isReadOnlyApi}
+                  placeholder="Select or type group…"
+                  emptyMessage="No groups yet — type a group name and press Enter."
+                  unknownTagHint="Pre-configured group (not created or synced yet)"
                 />
                 <p className="mt-1 text-[0.65rem] text-ink-500">
                   Includes live session monitoring &amp; force disconnect rights.

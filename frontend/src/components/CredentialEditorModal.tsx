@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
   CustomApiError,
@@ -9,7 +9,10 @@ import {
   type SharedCredentialAuthType,
   type SharedCredentialVisibility,
 } from '../api/customApi'
+import { getUserGroups, getUsers } from '../api/endpoints'
+import { useSession } from '../auth/useAuth'
 import { AlertTriangleIcon, EyeIcon, EyeOffIcon, KeyIcon, ShieldIcon, XIcon } from './Icons'
+import { MultiSelectCombobox } from './MultiSelectCombobox'
 
 interface CredentialEditorModalProps {
   /** Existing shared account to edit, or null to create a new shared account. */
@@ -30,6 +33,7 @@ export function CredentialEditorModal({
   onSaved,
 }: CredentialEditorModalProps) {
   const queryClient = useQueryClient()
+  const session = useSession()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const pressedOutsideRef = useRef(false)
   const titleId = useId()
@@ -51,11 +55,50 @@ export function CredentialEditorModal({
   const [visibility, setVisibility] = useState<SharedCredentialVisibility>(
     credential?.visibility ?? 'all',
   )
-  const [allowedUsersText, setAllowedUsersText] = useState(
-    (credential?.allowedUsers ?? []).join(', '),
+  const [allowedUsers, setAllowedUsers] = useState<string[]>(
+    () => credential?.allowedUsers ?? [],
   )
-  const [allowedGroupsText, setAllowedGroupsText] = useState(
-    (credential?.allowedGroups ?? []).join(', '),
+  const [allowedGroups, setAllowedGroups] = useState<string[]>(
+    () => credential?.allowedGroups ?? [],
+  )
+  const defaultDs =
+    session.availableDataSources.find((d) => !d.endsWith('-shared')) ?? session.dataSource
+
+  const usersQuery = useQuery({
+    queryKey: ['users-options', defaultDs],
+    queryFn: () => getUsers(defaultDs),
+    enabled: visibility === 'restricted' && Boolean(defaultDs),
+    staleTime: 30_000,
+    retry: false,
+  })
+  const groupsQuery = useQuery({
+    queryKey: ['user-groups-options', defaultDs],
+    queryFn: () => getUserGroups(defaultDs),
+    enabled: visibility === 'restricted' && Boolean(defaultDs),
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  const userOptions = useMemo(
+    () =>
+      Object.values(usersQuery.data ?? {})
+        .map((u) => ({
+          value: u.username,
+          label: u.username,
+          meta: u.attributes?.['guac-full-name'] || undefined,
+        }))
+        .sort((a, b) => a.value.localeCompare(b.value)),
+    [usersQuery.data],
+  )
+  const groupOptions = useMemo(
+    () =>
+      Object.values(groupsQuery.data ?? {})
+        .map((g) => ({
+          value: g.identifier,
+          label: g.identifier,
+        }))
+        .sort((a, b) => a.value.localeCompare(b.value)),
+    [groupsQuery.data],
   )
   const [showSecret, setShowSecret] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -115,12 +158,6 @@ export function CredentialEditorModal({
     setSaving(true)
     setError(null)
     try {
-      const parseList = (text: string) =>
-        text
-          .split(/[,\n]/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-
       const payload = {
         name: name.trim(),
         description: description.trim(),
@@ -132,8 +169,8 @@ export function CredentialEditorModal({
         passphrase: authType === 'ssh-key' && passphrase ? passphrase : undefined,
         clearPassphrase: authType === 'ssh-key' ? clearPassphrase : false,
         visibility,
-        allowedUsers: visibility === 'restricted' ? parseList(allowedUsersText) : [],
-        allowedGroups: visibility === 'restricted' ? parseList(allowedGroupsText) : [],
+        allowedUsers: visibility === 'restricted' ? allowedUsers : [],
+        allowedGroups: visibility === 'restricted' ? allowedGroups : [],
       }
 
       const saved =
@@ -513,17 +550,16 @@ export function CredentialEditorModal({
                   htmlFor="cred-allowed-users"
                   className="block text-[0.6875rem] font-medium text-ink-300 mb-1"
                 >
-                  Allowed users (comma-separated)
+                  Allowed users
                 </label>
-                <input
+                <MultiSelectCombobox
                   id="cred-allowed-users"
-                  name="allowedUsers"
-                  type="text"
-                  autoComplete="off"
-                  value={allowedUsersText}
-                  onChange={(e) => setAllowedUsersText(e.target.value)}
-                  placeholder="alice, bob"
-                  className="field py-1.5 text-xs font-mono"
+                  value={allowedUsers}
+                  onChange={setAllowedUsers}
+                  options={userOptions}
+                  allowCustom
+                  placeholder="Select or type user…"
+                  emptyMessage="No users found — type username and press Enter."
                 />
               </div>
               <div>
@@ -531,17 +567,16 @@ export function CredentialEditorModal({
                   htmlFor="cred-allowed-groups"
                   className="block text-[0.6875rem] font-medium text-ink-300 mb-1"
                 >
-                  Allowed groups (comma-separated)
+                  Allowed groups
                 </label>
-                <input
+                <MultiSelectCombobox
                   id="cred-allowed-groups"
-                  name="allowedGroups"
-                  type="text"
-                  autoComplete="off"
-                  value={allowedGroupsText}
-                  onChange={(e) => setAllowedGroupsText(e.target.value)}
-                  placeholder="dba-team, infra-ops"
-                  className="field py-1.5 text-xs font-mono"
+                  value={allowedGroups}
+                  onChange={setAllowedGroups}
+                  options={groupOptions}
+                  allowCustom
+                  placeholder="Select or type group…"
+                  emptyMessage="No groups found — type group name and press Enter."
                 />
               </div>
               <p className="sm:col-span-2 text-[0.6875rem] text-ink-400">

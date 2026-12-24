@@ -3,6 +3,9 @@ kind: Ingress
 metadata:
   name: bastion-ui
   annotations:
+    # To preserve real browser IPs in Audit Log / Guacamole history, ensure your Ingress Controller
+    # Service sets `externalTrafficPolicy: Local` and enables forwarded headers (e.g. nginx-ingress:
+    # `use-forwarded-headers: "true"` in controller ConfigMap).
     nginx.ingress.kubernetes.io/proxy-body-size: "0"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"

@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    net::IpAddr,
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::FromRequestParts,
@@ -75,18 +78,58 @@ pub fn hash_token(token: &str) -> String {
     out
 }
 
-/// Extract the originating client IP from X-Forwarded-For / X-Real-IP headers.
-pub fn extract_client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').map(str::trim).find(|s| !s.is_empty()) {
-            return first.chars().take(64).collect();
+fn is_internal_or_loopback_ip(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(ip) = trimmed.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }
-    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = xri.trim();
-        if !trimmed.is_empty() {
-            return trimmed.chars().take(64).collect();
+}
+
+/// Extract the originating client IP from X-Real-IP / X-Forwarded-For headers.
+///
+/// Prefers `X-Real-IP` (set authoritatively by Nginx after unwrapping trusted proxy hops
+/// with `real_ip_recursive on`). If `X-Real-IP` is still internal/loopback while
+/// `X-Forwarded-For` carries a public client IP, falls back to the rightmost non-internal
+/// hop; if all hops are private/LAN (e.g., intranet behind K8s pod CIDR), picks the leftmost.
+pub fn extract_client_ip(headers: &HeaderMap) -> String {
+    let xri = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let xff_hops: Vec<&str> = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+
+    let xff_public = xff_hops.iter().rev().copied().find(|ip| !is_internal_or_loopback_ip(ip));
+
+    if let Some(real_ip) = xri {
+        if !is_internal_or_loopback_ip(real_ip) || xff_public.is_none() {
+            return real_ip.chars().take(64).collect();
         }
+    }
+    if let Some(pub_ip) = xff_public {
+        return pub_ip.chars().take(64).collect();
+    }
+    if let Some(first) = xff_hops.first() {
+        return first.chars().take(64).collect();
     }
     String::new()
 }
@@ -376,5 +419,34 @@ impl FromRequestParts<AppState> for TemplateEditorUser {
             ));
         }
         Ok(TemplateEditorUser(user))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_client_ip;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn extracts_real_client_ip_across_proxy_hops() {
+        let mut h1 = HeaderMap::new();
+        h1.insert("x-real-ip", HeaderValue::from_static("203.0.113.10"));
+        h1.insert("x-forwarded-for", HeaderValue::from_static("10.42.1.0, 203.0.113.10"));
+        assert_eq!(extract_client_ip(&h1), "203.0.113.10");
+
+        // Internal X-Real-IP with public client in XFF -> picks rightmost public hop
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-real-ip", HeaderValue::from_static("10.42.1.0"));
+        h2.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.1, 203.0.113.42, 10.42.1.0"));
+        assert_eq!(extract_client_ip(&h2), "203.0.113.42");
+
+        // All private / LAN hops -> picks leftmost corporate LAN client
+        let mut h3 = HeaderMap::new();
+        h3.insert("x-forwarded-for", HeaderValue::from_static("192.168.10.5, 10.42.1.0"));
+        assert_eq!(extract_client_ip(&h3), "192.168.10.5");
+
+        // No headers -> empty string
+        let h4 = HeaderMap::new();
+        assert_eq!(extract_client_ip(&h4), "");
     }
 }
