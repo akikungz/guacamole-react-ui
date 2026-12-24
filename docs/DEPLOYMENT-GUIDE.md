@@ -170,9 +170,9 @@ Best for single-host production deployments without installing Rust or Node.js b
 cp .env.example .env
 $EDITOR .env
 
-# 2) (Recommended) Pin a release tag instead of latest for repeatable rollouts
+# 2) (Recommended) Pin a release tag (only stable v*.*.* releases update :latest)
 export IMAGE_OWNER=akikungz
-export IMAGE_TAG=latest   # or a pinned tag such as v1.2.0
+export IMAGE_TAG=1.0.0-rc.1   # pin to a release tag (e.g. 1.0.0); use 'dev' for staging
 
 # 3) Pull images and start the stack
 docker compose -f docker-compose.ghcr.yml pull
@@ -241,7 +241,7 @@ kubectl -n guacamole-bastion create secret tls bastion-tls \
 
 4. Update `host` in [`k8s/overlays/prod/ingress.yaml`](../k8s/overlays/prod/ingress.yaml) from `bastion.corp.local` to your production domain.
    *(Note: OIDC, SAML 2.0, and LDAP are configured live in the Admin UI—you do not need the legacy `patch-oidc.yaml` overlay.)*
-5. Review `NGINX_RESOLVER` and PVC sizes (`bastion-recordings` defaults to `20Gi`, `postgres-pgdata` defaults to `10Gi`—see Section 5 for production sizing).
+5. Review `NGINX_RESOLVER`, PVC sizes (`bastion-recordings` defaults to `20Gi`, `postgres-pgdata` defaults to `10Gi`—see Section 5 for production sizing), and the `images:` tag pin in [`k8s/overlays/prod/kustomization.yaml`](../k8s/overlays/prod/kustomization.yaml) (single place controlling `ui` and `custom-api` tags).
 6. Preview and apply:
 
 ```bash
@@ -289,7 +289,9 @@ kubectl -n guacamole-bastion create secret generic postgres-app-secret \
   --from-literal=username=guacamole_user \
   --from-literal=password="$PG_PASS"
 
-# 4) Create the TLS secret and update host in k8s/overlays/ha/ingress.yaml (+ RWX StorageClass)
+# 4) Create the TLS secret, update host in k8s/overlays/ha/ingress.yaml (+ RWX StorageClass),
+#    and verify the `images:` tag pin in k8s/overlays/ha/kustomization.yaml
+#    (controls ui, custom-api, and guacamole's leader-elector sidecar in one place).
 #    (Optionally enable synchronous RPO=0 replication in k8s/overlays/ha/postgres-cnpg.yaml.)
 
 # 5) Apply the HA overlay and wait for readiness

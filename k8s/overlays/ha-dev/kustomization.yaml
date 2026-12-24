@@ -25,3 +25,10 @@ secretGenerator:
 
 patches:
   - path: patch-ha-dev.yaml
+
+# Override ../ha release pin back to local `:latest` images imported into k3d.
+images:
+  - name: ghcr.io/akikungz/guacamole-react-ui
+    newTag: latest
+  - name: ghcr.io/akikungz/guacamole-react-ui-custom-api
+    newTag: latest
