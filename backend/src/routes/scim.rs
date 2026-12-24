@@ -1432,19 +1432,16 @@ fn extract_member_ids_from_value(val: &Value) -> Vec<i32> {
     let mut ids = Vec::new();
     if let Some(arr) = val.as_array() {
         for item in arr {
-            if let Some(id_str) = item.get("value").and_then(Value::as_str).or_else(|| item.as_str()) {
-                if let Ok(id) = id_str.trim().parse::<i32>() {
-                    if !ids.contains(&id) {
+            if let Some(id_str) = item.get("value").and_then(Value::as_str).or_else(|| item.as_str())
+                && let Ok(id) = id_str.trim().parse::<i32>()
+                    && !ids.contains(&id) {
                         ids.push(id);
                     }
-                }
-            }
         }
-    } else if let Some(id_str) = val.get("value").and_then(Value::as_str).or_else(|| val.as_str()) {
-        if let Ok(id) = id_str.trim().parse::<i32>() {
+    } else if let Some(id_str) = val.get("value").and_then(Value::as_str).or_else(|| val.as_str())
+        && let Ok(id) = id_str.trim().parse::<i32>() {
             ids.push(id);
         }
-    }
     ids
 }
 
@@ -1721,8 +1718,8 @@ pub async fn patch_group(
                 for mid in extract_member_ids_from_value(val) {
                     let _ = upsert_guac_membership(&mut tx, existing.user_group_id, mid).await;
                 }
-            } else if path.is_empty() {
-                if let Some(obj) = val.as_object() {
+            } else if path.is_empty()
+                && let Some(obj) = val.as_object() {
                     if let Some(s) = obj.get("displayName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
                         display_name = s.to_string();
                     }
@@ -1743,7 +1740,6 @@ pub async fn patch_group(
                         }
                     }
                 }
-            }
         }
     }
 

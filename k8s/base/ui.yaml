@@ -14,12 +14,22 @@ spec:
       labels:
         app.kubernetes.io/component: ui
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
       containers:
         - name: ui
           image: ghcr.io/akikungz/guacamole-react-ui:latest
           ports:
             - name: http
-              containerPort: 80
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           env:
             - name: CUSTOM_API_UPSTREAM
               valueFrom:

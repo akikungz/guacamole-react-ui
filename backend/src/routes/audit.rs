@@ -144,11 +144,10 @@ fn emit_structured_and_siem(state: &AppState, dto: AuditEventDto) {
                 dto.event_hash,
                 dto.reason.replace(['\r', '\n'], " "),
             );
-            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
-                if let Err(err) = sock.send_to(msg.as_bytes(), &syslog_addr).await {
+            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await
+                && let Err(err) = sock.send_to(msg.as_bytes(), &syslog_addr).await {
                     tracing::warn!(error = %err, "Failed to deliver audit event to syslog");
                 }
-            }
         });
     }
 }
@@ -343,8 +342,8 @@ pub async fn log_session_access(
     }
     if payload.data_source.trim() == state.config.connection_data_source {
         if payload.target_type == "c" {
-            if let Ok(conn_id) = payload.target_id.trim().parse::<i32>() {
-                if let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
+            if let Ok(conn_id) = payload.target_id.trim().parse::<i32>()
+                && let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
                     "SELECT LOWER(protocol) FROM guacamole_connection WHERE connection_id = $1",
                 )
                 .bind(conn_id)
@@ -353,10 +352,9 @@ pub async fn log_session_access(
                 {
                     target_protocols.push(db_proto);
                 }
-            }
-        } else if payload.target_type == "g" {
-            if let Ok(group_id) = payload.target_id.trim().parse::<i32>() {
-                if let Ok(db_protos) = sqlx::query_scalar::<_, String>(
+        } else if payload.target_type == "g"
+            && let Ok(group_id) = payload.target_id.trim().parse::<i32>()
+                && let Ok(db_protos) = sqlx::query_scalar::<_, String>(
                     "SELECT DISTINCT LOWER(protocol) FROM guacamole_connection WHERE parent_id = $1",
                 )
                 .bind(group_id)
@@ -365,8 +363,6 @@ pub async fn log_session_access(
                 {
                     target_protocols.extend(db_protos);
                 }
-            }
-        }
     }
     if let Some(disallowed) = find_disallowed_protocol(&target_protocols, &policy.allowed_protocols)
     {
@@ -498,79 +494,126 @@ pub fn compute_canonical_sha256(row: &VerifyAuditRow) -> String {
     hex
 }
 
-pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
-    let mut last_seq: Option<i64> = None;
-    let mut last_hash: Option<String> = None;
+/// Incremental SHA-256 hash-chain verifier supporting constant-memory batched scans.
+pub struct AuditChainVerifier {
+    checked_count: usize,
+    last_seq: Option<i64>,
+    last_hash: Option<String>,
+    broken: Option<(i64, String)>,
+}
 
-    for (idx, row) in rows.iter().enumerate() {
-        if idx == 0 {
-            if row.seq == 1 && row.prev_hash != "GENESIS" {
-                return AuditVerifyResponse {
-                    valid: false,
-                    checked_count: idx + 1,
-                    head_hash: last_hash,
-                    broken_at_seq: Some(row.seq),
-                    broken_event_id: Some(row.id.clone()),
-                };
-            }
-        } else if let (Some(p_seq), Some(p_hash)) = (last_seq, last_hash.as_ref()) {
-            // Require strictly increasing seq and exact cryptographic prev_hash link.
-            // Allowing seq > p_seq avoids false-positives on historical PostgreSQL SEQUENCE
-            // WAL gaps caused by failovers while still detecting any deleted/modified row.
-            if row.seq <= p_seq || &row.prev_hash != p_hash {
-                return AuditVerifyResponse {
-                    valid: false,
-                    checked_count: idx + 1,
-                    head_hash: last_hash,
-                    broken_at_seq: Some(row.seq),
-                    broken_event_id: Some(row.id.clone()),
-                };
-            }
+impl AuditChainVerifier {
+    pub fn new() -> Self {
+        Self {
+            checked_count: 0,
+            last_seq: None,
+            last_hash: None,
+            broken: None,
         }
-
-        let expected = compute_canonical_sha256(row);
-        if row.event_hash != expected {
-            return AuditVerifyResponse {
-                valid: false,
-                checked_count: idx + 1,
-                head_hash: last_hash,
-                broken_at_seq: Some(row.seq),
-                broken_event_id: Some(row.id.clone()),
-            };
-        }
-
-        last_seq = Some(row.seq);
-        last_hash = Some(row.event_hash.clone());
     }
 
-    AuditVerifyResponse {
-        valid: true,
-        checked_count: rows.len(),
-        head_hash: last_hash,
-        broken_at_seq: None,
-        broken_event_id: None,
+    /// Feed an ascending batch of rows. Returns `false` immediately if a break is detected.
+    pub fn feed(&mut self, rows: &[VerifyAuditRow]) -> bool {
+        if self.broken.is_some() {
+            return false;
+        }
+        for row in rows {
+            if self.checked_count == 0 {
+                if row.seq == 1 && row.prev_hash != "GENESIS" {
+                    self.checked_count += 1;
+                    self.broken = Some((row.seq, row.id.clone()));
+                    return false;
+                }
+            } else if let (Some(p_seq), Some(p_hash)) = (self.last_seq, self.last_hash.as_ref()) {
+                // Require strictly increasing seq and exact cryptographic prev_hash link.
+                // Allowing seq > p_seq avoids false-positives on historical PostgreSQL SEQUENCE
+                // WAL gaps caused by failovers while still detecting any deleted/modified row.
+                if row.seq <= p_seq || &row.prev_hash != p_hash {
+                    self.checked_count += 1;
+                    self.broken = Some((row.seq, row.id.clone()));
+                    return false;
+                }
+            }
+
+            let expected = compute_canonical_sha256(row);
+            if row.event_hash != expected {
+                self.checked_count += 1;
+                self.broken = Some((row.seq, row.id.clone()));
+                return false;
+            }
+
+            self.checked_count += 1;
+            self.last_seq = Some(row.seq);
+            self.last_hash = Some(row.event_hash.clone());
+        }
+        true
+    }
+
+    pub fn finish(self) -> AuditVerifyResponse {
+        match self.broken {
+            Some((seq, id)) => AuditVerifyResponse {
+                valid: false,
+                checked_count: self.checked_count,
+                head_hash: self.last_hash,
+                broken_at_seq: Some(seq),
+                broken_event_id: Some(id),
+            },
+            None => AuditVerifyResponse {
+                valid: true,
+                checked_count: self.checked_count,
+                head_hash: self.last_hash,
+                broken_at_seq: None,
+                broken_event_id: None,
+            },
+        }
     }
 }
 
-/// GET /custom-api/audit/verify (auditor/soc/admin)
+#[cfg(test)]
+pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
+    let mut verifier = AuditChainVerifier::new();
+    let _ = verifier.feed(rows);
+    verifier.finish()
+}
+
+/// GET /custom-api/audit/verify (auditor/soc/admin, constant-memory batched cursor scan)
 pub async fn verify_audit_chain(
     State(state): State<AppState>,
     AuditorUser(_user): AuditorUser,
 ) -> ApiResult<Json<AuditVerifyResponse>> {
-    let rows: Vec<VerifyAuditRow> = sqlx::query_as(
-        r#"
-        SELECT seq, id, event_type, actor, actor_ip, target_type, target_name, reason,
-               detail::text AS detail_text,
-               ((EXTRACT(EPOCH FROM created_at) * 1000)::bigint) AS created_ms,
-               prev_hash, event_hash
-        FROM guac_ui_audit_events
-        ORDER BY seq ASC
-        "#,
-    )
-    .fetch_all(&state.db)
-    .await?;
+    const BATCH_SIZE: i64 = 5000;
+    let mut verifier = AuditChainVerifier::new();
+    let mut cursor_seq: i64 = 0;
 
-    Ok(Json(verify_chain_rows(&rows)))
+    loop {
+        let rows: Vec<VerifyAuditRow> = sqlx::query_as(
+            r#"
+            SELECT seq, id, event_type, actor, actor_ip, target_type, target_name, reason,
+                   detail::text AS detail_text,
+                   ((EXTRACT(EPOCH FROM created_at) * 1000)::bigint) AS created_ms,
+                   prev_hash, event_hash
+            FROM guac_ui_audit_events
+            WHERE seq > $1
+            ORDER BY seq ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(cursor_seq)
+        .bind(BATCH_SIZE)
+        .fetch_all(&state.db)
+        .await?;
+
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len() as i64;
+        cursor_seq = rows.last().map(|r| r.seq).unwrap_or(cursor_seq);
+        if !verifier.feed(&rows) || fetched < BATCH_SIZE {
+            break;
+        }
+    }
+
+    Ok(Json(verifier.finish()))
 }
 
 /// Neutralize spreadsheet formula injection (=, +, -, @, TAB, CR) and apply RFC 4180 CSV quoting.
@@ -760,15 +803,25 @@ mod tests {
 
         // Deleted middle row (r3 links to deleted r2, not r1) -> must fail at seq 3
         let r3 = make_row(3, "carol", &r2.event_hash);
-        let deleted = verify_chain_rows(&[r1.clone(), r3]);
+        let deleted = verify_chain_rows(&[r1.clone(), r3.clone()]);
         assert!(!deleted.valid);
         assert_eq!(deleted.broken_at_seq, Some(3));
 
         // Duplicate/non-increasing seq -> must fail
         let dup = make_row(1, "eve", &r1.event_hash);
-        let bad_seq = verify_chain_rows(&[r1, dup]);
+        let bad_seq = verify_chain_rows(&[r1.clone(), dup]);
         assert!(!bad_seq.valid);
         assert_eq!(bad_seq.broken_at_seq, Some(1));
+
+        // Streaming batch verifier produces identical results across chunk boundaries
+        let mut batched = AuditChainVerifier::new();
+        assert!(batched.feed(std::slice::from_ref(&r1)));
+        assert!(batched.feed(std::slice::from_ref(&r2)));
+        assert!(batched.feed(std::slice::from_ref(&r3)));
+        let res = batched.finish();
+        assert!(res.valid);
+        assert_eq!(res.checked_count, 3);
+        assert_eq!(res.head_hash.as_deref(), Some(r3.event_hash.as_str()));
     }
 
     #[test]

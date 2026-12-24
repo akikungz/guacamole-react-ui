@@ -577,14 +577,13 @@ pub async fn run_leader_elector() -> Result<(), Box<dyn std::error::Error>> {
     // Ensure initial label is standby before competing for leadership.
     let mut is_leader = false;
     let mut last_role = String::new();
-    if let Ok(token) = read_sa_token() {
-        if patch_pod_role(&k8s, &cfg, &token, &cfg.pod_name, "standby")
+    if let Ok(token) = read_sa_token()
+        && patch_pod_role(&k8s, &cfg, &token, &cfg.pod_name, "standby")
             .await
             .is_ok()
         {
             last_role = "standby".to_string();
         }
-    }
 
     let mut ticker = tokio::time::interval(Duration::from_secs(cfg.renew_interval_secs));
     loop {

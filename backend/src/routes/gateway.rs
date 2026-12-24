@@ -132,8 +132,8 @@ async fn authorize_tunnel_connect(
     if data_source == state.config.connection_data_source {
         let mut target_protocols: Vec<String> = Vec::new();
         if target_type == "c" {
-            if let Ok(conn_id) = target_id.trim().parse::<i32>() {
-                if let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
+            if let Ok(conn_id) = target_id.trim().parse::<i32>()
+                && let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
                     "SELECT LOWER(protocol) FROM guacamole_connection WHERE connection_id = $1",
                 )
                 .bind(conn_id)
@@ -142,10 +142,9 @@ async fn authorize_tunnel_connect(
                 {
                     target_protocols.push(db_proto);
                 }
-            }
-        } else if target_type == "g" {
-            if let Ok(group_id) = target_id.trim().parse::<i32>() {
-                if let Ok(db_protos) = sqlx::query_scalar::<_, String>(
+        } else if target_type == "g"
+            && let Ok(group_id) = target_id.trim().parse::<i32>()
+                && let Ok(db_protos) = sqlx::query_scalar::<_, String>(
                     "SELECT DISTINCT LOWER(protocol) FROM guacamole_connection WHERE parent_id = $1",
                 )
                 .bind(group_id)
@@ -154,8 +153,6 @@ async fn authorize_tunnel_connect(
                 {
                     target_protocols.extend(db_protos);
                 }
-            }
-        }
         if let Some(disallowed) =
             find_disallowed_protocol(&target_protocols, &policy.allowed_protocols)
         {
@@ -940,8 +937,8 @@ pub async fn proxy_websocket_tunnel(
                     break None;
                 }
                 _ = idle_tick.tick() => {
-                    if let Ok(pol) = state_bg.get_security_policy().await {
-                        if pol.idle_timeout_minutes > 0 {
+                    if let Ok(pol) = state_bg.get_security_policy().await
+                        && pol.idle_timeout_minutes > 0 {
                             let limit_ms = (pol.idle_timeout_minutes as u64 * 60 + 5) * 1000;
                             if tracker_bg.idle_elapsed_ms() >= limit_ms {
                                 timed_out = true;
@@ -953,7 +950,6 @@ pub async fn proxy_websocket_tunnel(
                                 break None;
                             }
                         }
-                    }
                 }
             }
         };
@@ -1288,8 +1284,8 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
         if let Some(t) = logout_tok.as_deref() {
             evict_cached_token(&state, t).await;
         }
-        if resp.status().is_success() {
-            if let Some(u) = resolved_user {
+        if resp.status().is_success()
+            && let Some(u) = resolved_user {
                 record_audit_event(
                     &state,
                     "AUTH_LOGOUT",
@@ -1302,14 +1298,13 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 )
                 .await;
             }
-        }
         return stream_reqwest_response(resp);
     }
 
     // Reject revoked, expired, or disabled-account tokens on /api/session/* immediately
     // so requests never reach Apache Guacamole's in-memory HashTokenSessionMap.
-    if seg_refs.first() == Some(&"session") {
-        if let Some(tok) = token.as_deref() {
+    if seg_refs.first() == Some(&"session")
+        && let Some(tok) = token.as_deref() {
             match verify_token_str(&state, tok, &actor_ip).await {
                 Err(ApiError::AccountDisabled(msg)) | Err(ApiError::Unauthorized(msg)) => {
                     return (
@@ -1321,7 +1316,6 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 _ => {}
             }
         }
-    }
 
     // 3. Streaming file upload / download on tunnel streams
     if seg_refs.len() >= 6
@@ -1440,14 +1434,13 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 let status = resp.status();
                 let resp_headers = resp.headers().clone();
                 let mut resp_bytes = resp.bytes().await.unwrap_or_default();
-                if status.is_success() {
-                    if let Ok(mut val) = serde_json::from_slice::<Value>(&resp_bytes) {
+                if status.is_success()
+                    && let Ok(mut val) = serde_json::from_slice::<Value>(&resp_bytes) {
                         redact_shared_credential_secrets(&mut val);
                         if let Ok(encoded) = serde_json::to_vec(&val) {
                             resp_bytes = Bytes::from(encoded);
                         }
                     }
-                }
                 return build_buffered_response(status, &resp_headers, resp_bytes);
             }
         }
@@ -1661,8 +1654,8 @@ async fn handle_tokens_post(
         ) {
             return too_many_requests_response(retry_after);
         }
-        if let Some(tok) = submitted_token.as_deref() {
-            if state.is_token_revoked(&hash_token(tok)).await {
+        if let Some(tok) = submitted_token.as_deref()
+            && state.is_token_revoked(&hash_token(tok)).await {
                 let revoke_url = format!("{upstream_url}/{tok}");
                 let http = state.http.clone();
                 tokio::spawn(async move {
@@ -1677,7 +1670,6 @@ async fn handle_tokens_post(
                 )
                     .into_response();
             }
-        }
     } else {
         if let Err(retry_after) = state.rate_limiter.check_rate(
             &format!("auth:{rate_ip}"),
@@ -1725,9 +1717,9 @@ async fn handle_tokens_post(
     }
 
     // Attempt real UI-managed LDAP authentication before falling back to local Guacamole auth.
-    if has_username && !has_key && !has_token {
-        if let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref()) {
-            if let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
+    if has_username && !has_key && !has_token
+        && let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref())
+            && let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
                 match ldap_result {
                     Ok(auth_json) => {
                         state.rate_limiter.clear_auth_failures(rate_ip, u);
@@ -1754,8 +1746,6 @@ async fn handle_tokens_post(
                     }
                 }
             }
-        }
-    }
 
     let mut builder = state.proxy_http.post(upstream_url).body(bytes);
     builder = forward_request_headers(builder, headers, actor_ip, true);
@@ -1872,10 +1862,10 @@ async fn handle_tokens_post(
                     .await
                     .map(|p| p.enforce_sso_for_non_admins)
                     .unwrap_or(false);
-                if enforce_sso {
-                    if let Some(issued_token) = parsed_json.get("authToken").and_then(Value::as_str) {
-                        if let Ok(verified) = verify_token_str(state, issued_token, actor_ip).await {
-                            if !verified.is_admin {
+                if enforce_sso
+                    && let Some(issued_token) = parsed_json.get("authToken").and_then(Value::as_str)
+                        && let Ok(verified) = verify_token_str(state, issued_token, actor_ip).await
+                            && !verified.is_admin {
                                 let revoke_url = format!("{upstream_url}/{issued_token}");
                                 let _ = state.http.delete(&revoke_url).send().await;
                                 evict_cached_token(state, issued_token).await;
@@ -1899,9 +1889,6 @@ async fn handle_tokens_post(
                                 )
                                     .into_response();
                             }
-                        }
-                    }
-                }
                 record_audit_event(
                     state,
                     "AUTH_LOGIN_SUCCESS",
@@ -2079,9 +2066,9 @@ async fn handle_connection_mutation(
         // Persist or clear Shared Account bindings once Guacamole accepts the connection mutation.
         match (method, seg_refs.len()) {
             (&Method::POST, 4) => {
-                if let Some(cred) = &single_cred_binding {
-                    if let Ok(resp_json) = serde_json::from_slice::<Value>(&resp_bytes) {
-                        if let Some(created_id) =
+                if let Some(cred) = &single_cred_binding
+                    && let Ok(resp_json) = serde_json::from_slice::<Value>(&resp_bytes)
+                        && let Some(created_id) =
                             resp_json.get("identifier").and_then(Value::as_str)
                         {
                             upsert_connection_credential_binding(
@@ -2089,8 +2076,6 @@ async fn handle_connection_mutation(
                             )
                             .await;
                         }
-                    }
-                }
             }
             (&Method::PUT, 5) => {
                 let conn_id = seg_refs[4];
@@ -2335,10 +2320,10 @@ async fn inject_shared_credentials_on_patch_array(
             continue;
         }
 
-        if matches!(op.as_str(), "add" | "replace") {
-            if let Some(conn_val) = op_obj.get_mut("value") {
-                if let Some(cred_id) = take_credential_sentinel(conn_val) {
-                    if !cred_id.is_empty() {
+        if matches!(op.as_str(), "add" | "replace")
+            && let Some(conn_val) = op_obj.get_mut("value") {
+                if let Some(cred_id) = take_credential_sentinel(conn_val)
+                    && !cred_id.is_empty() {
                         if verified_caller.is_none() {
                             verified_caller =
                                 Some(require_credential_manager_caller(state, token, actor_ip).await?);
@@ -2383,15 +2368,12 @@ async fn inject_shared_credentials_on_patch_array(
                         });
                         continue;
                     }
-                }
-                if op == "replace" {
-                    if let Some(id) = path_id {
+                if op == "replace"
+                    && let Some(id) = path_id {
                         actions.push(PatchCredentialAction::Unbind { path_id: id });
                         continue;
                     }
-                }
             }
-        }
 
         actions.push(PatchCredentialAction::NoChange);
     }
@@ -2441,11 +2423,10 @@ fn validate_allowed_protocols_on_patch_array(
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get("value") {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get("value") {
                 validate_allowed_protocol_on_connection_json(v, allowed_protocols)?;
             }
-        }
     }
     Ok(())
 }
@@ -2496,13 +2477,11 @@ fn sanitize_rdp_sftp_on_patch_array(val: &mut Value) {
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get_mut("value") {
-                if v.is_object() {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get_mut("value")
+                && v.is_object() {
                     sanitize_rdp_sftp_on_connection_json(v);
                 }
-            }
-        }
     }
 }
 
@@ -2537,13 +2516,11 @@ fn enforce_recording_on_patch_array(val: &mut Value) {
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get_mut("value") {
-                if v.is_object() {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get_mut("value")
+                && v.is_object() {
                     enforce_recording_on_connection_json(v);
                 }
-            }
-        }
     }
 }
 
@@ -2822,14 +2799,13 @@ async fn audit_data_mutation(
             let mut killed_ids = Vec::new();
             if let Some(arr) = body_json.as_array() {
                 for item in arr {
-                    if item.get("op").and_then(Value::as_str) == Some("remove") {
-                        if let Some(p) = item.get("path").and_then(Value::as_str) {
+                    if item.get("op").and_then(Value::as_str) == Some("remove")
+                        && let Some(p) = item.get("path").and_then(Value::as_str) {
                             let id = p.trim_start_matches('/');
                             if !id.is_empty() {
                                 killed_ids.push(id.to_string());
                             }
                         }
-                    }
                 }
             }
             for sid in killed_ids {
@@ -2862,11 +2838,10 @@ async fn resolve_actor_name(
             return t.username.clone();
         }
     }
-    if let Some(t) = token {
-        if let Ok(u) = verify_token_str(state, t, actor_ip).await {
+    if let Some(t) = token
+        && let Ok(u) = verify_token_str(state, t, actor_ip).await {
             return u.username;
         }
-    }
     "unknown".to_string()
 }
 
@@ -2894,8 +2869,8 @@ fn decode_uri_component(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
                 (bytes[i + 1] as char).to_digit(16),
                 (bytes[i + 2] as char).to_digit(16),
             ) {
@@ -2903,7 +2878,6 @@ fn decode_uri_component(input: &str) -> String {
                 i += 3;
                 continue;
             }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -3020,7 +2994,7 @@ fn stream_reqwest_response(resp: reqwest::Response) -> Response {
     let resp_headers = resp.headers().clone();
     let stream = resp
         .bytes_stream()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+        .map_err(std::io::Error::other);
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     copy_response_headers(&resp_headers, response.headers_mut());

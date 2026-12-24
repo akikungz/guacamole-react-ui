@@ -69,11 +69,10 @@ impl IntoResponse for ApiError {
         };
 
         let mut resp = (status, Json(ErrorBody { error: message, code })).into_response();
-        if let Some(secs) = retry_after {
-            if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+        if let Some(secs) = retry_after
+            && let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
                 resp.headers_mut().insert(header::RETRY_AFTER, val);
             }
-        }
         resp
     }
 }

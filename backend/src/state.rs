@@ -129,6 +129,8 @@ impl ActiveTunnelTracker {
     }
 }
 
+pub type SinksCache = Arc<RwLock<Option<(Vec<CachedLogSink>, Instant)>>>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub instance_id: String,
@@ -139,9 +141,10 @@ pub struct AppState {
     pub auth_cache: Arc<RwLock<HashMap<String, CachedAuth>>>,
     pub revoked_tokens: Arc<RwLock<HashMap<String, Instant>>>,
     pub policy_cache: Arc<RwLock<Option<(SecurityPolicySnapshot, Instant)>>>,
-    pub sinks_cache: Arc<RwLock<Option<(Vec<CachedLogSink>, Instant)>>>,
+    pub sinks_cache: SinksCache,
     pub active_tunnels: Arc<RwLock<HashMap<String, Arc<ActiveTunnelTracker>>>>,
     pub rate_limiter: Arc<crate::ratelimit::RateLimiter>,
+    pub sink_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -177,6 +180,7 @@ impl AppState {
             sinks_cache: Arc::new(RwLock::new(None)),
             active_tunnels: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter,
+            sink_semaphore: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
 
@@ -185,11 +189,10 @@ impl AppState {
         let now = Instant::now();
         {
             let guard = self.policy_cache.read().await;
-            if let Some((snap, expires_at)) = &*guard {
-                if *expires_at > now {
+            if let Some((snap, expires_at)) = &*guard
+                && *expires_at > now {
                     return Ok(snap.clone());
                 }
-            }
         }
 
         let row: Option<PolicyRow> = sqlx::query_as(
@@ -263,15 +266,14 @@ impl AppState {
         if guard.len() > 2048 {
             guard.retain(|_, exp| *exp > now);
         }
-        if guard.len() >= 8192 {
-            if let Some(oldest_key) = guard
+        if guard.len() >= 8192
+            && let Some(oldest_key) = guard
                 .iter()
                 .min_by_key(|(_, exp)| **exp)
                 .map(|(k, _)| k.clone())
             {
                 guard.remove(&oldest_key);
             }
-        }
         guard.insert(token_hash, now + ttl);
     }
 
@@ -296,15 +298,14 @@ impl AppState {
                 rev.retain(|_, exp| *exp > now);
             }
             for h in hashes {
-                if rev.len() >= 8192 {
-                    if let Some(oldest_key) = rev
+                if rev.len() >= 8192
+                    && let Some(oldest_key) = rev
                         .iter()
                         .min_by_key(|(_, exp)| **exp)
                         .map(|(k, _)| k.clone())
                     {
                         rev.remove(&oldest_key);
                     }
-                }
                 rev.insert(h, now + ttl);
             }
         }

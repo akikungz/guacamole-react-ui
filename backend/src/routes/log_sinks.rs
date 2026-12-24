@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     fmt::Write,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -11,15 +12,17 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use reqwest::Client;
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpStream, UdpSocket, lookup_host},
+    net::{TcpStream, UdpSocket},
 };
-use url::Url;
+use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
 use crate::{
@@ -27,9 +30,13 @@ use crate::{
     cluster::broadcast_sinks_invalidate,
     error::{ApiError, ApiResult},
     models::AuditEventDto,
+    netsec::{
+        validate_outbound_host, validate_outbound_hostname_static, validate_outbound_url,
+        validate_outbound_url_static,
+    },
     routes::{
         audit::record_audit_event,
-        credentials::{decrypt_secret, encrypt_secret},
+        credentials::{decrypt_secret_with_config, encrypt_secret},
     },
     state::AppState,
 };
@@ -213,7 +220,7 @@ fn normalize_event_filter(input: &[String]) -> Result<Vec<String>, ApiError> {
     Ok(out)
 }
 
-fn validate_sink_request(req: &UpsertLogSinkRequest) -> ApiResult<()> {
+fn validate_sink_request(req: &UpsertLogSinkRequest, allow_unsafe_urls: bool) -> ApiResult<()> {
     let name = req.name.trim();
     if name.is_empty() || name.len() > 120 {
         return Err(ApiError::BadRequest(
@@ -227,44 +234,32 @@ fn validate_sink_request(req: &UpsertLogSinkRequest) -> ApiResult<()> {
     }
     match req.sink_type.as_str() {
         "webhook" => {
-            let url = req.config.url.trim();
-            if url.is_empty() {
-                return Err(ApiError::BadRequest("Webhook URL is required.".into()));
-            }
-            let parsed = Url::parse(url)
-                .map_err(|_| ApiError::BadRequest("Webhook URL is not a valid URL.".into()))?;
-            if !matches!(parsed.scheme(), "http" | "https") {
-                return Err(ApiError::BadRequest(
-                    "Webhook URL must use http:// or https://.".into(),
-                ));
-            }
-            if let Some(t) = req.config.timeout_secs {
-                if !(1..=30).contains(&t) {
+            validate_outbound_url_static(&req.config.url, allow_unsafe_urls)
+                .map_err(ApiError::BadRequest)?;
+            if let Some(t) = req.config.timeout_secs
+                && !(1..=30).contains(&t) {
                     return Err(ApiError::BadRequest(
                         "Webhook timeoutSecs must be between 1 and 30.".into(),
                     ));
                 }
-            }
             let auth_hdr = req.config.auth_header_name.trim();
-            if !auth_hdr.is_empty() {
-                if is_forbidden_custom_header(auth_hdr)
-                    || HeaderName::from_bytes(auth_hdr.as_bytes()).is_err()
+            if !auth_hdr.is_empty()
+                && (is_forbidden_custom_header(auth_hdr)
+                    || HeaderName::from_bytes(auth_hdr.as_bytes()).is_err())
                 {
                     return Err(ApiError::BadRequest(format!(
                         "Invalid or forbidden auth header name '{auth_hdr}'."
                     )));
                 }
-            }
             let hmac_hdr = req.config.hmac_header.trim();
-            if !hmac_hdr.is_empty() {
-                if is_forbidden_custom_header(hmac_hdr)
-                    || HeaderName::from_bytes(hmac_hdr.as_bytes()).is_err()
+            if !hmac_hdr.is_empty()
+                && (is_forbidden_custom_header(hmac_hdr)
+                    || HeaderName::from_bytes(hmac_hdr.as_bytes()).is_err())
                 {
                     return Err(ApiError::BadRequest(format!(
                         "Invalid or forbidden HMAC header name '{hmac_hdr}'."
                     )));
                 }
-            }
             if req.config.custom_headers.len() > 20 {
                 return Err(ApiError::BadRequest(
                     "A maximum of 20 custom headers are allowed.".into(),
@@ -282,23 +277,18 @@ fn validate_sink_request(req: &UpsertLogSinkRequest) -> ApiResult<()> {
             }
         }
         "syslog" => {
-            let host = req.config.host.trim();
-            if host.is_empty() || host.len() > 255 || host.chars().any(char::is_whitespace) {
-                return Err(ApiError::BadRequest(
-                    "Syslog host must be a valid hostname or IP address.".into(),
-                ));
-            }
-            if let Some(port) = req.config.port {
-                if port == 0 {
+            validate_outbound_hostname_static(&req.config.host, allow_unsafe_urls)
+                .map_err(ApiError::BadRequest)?;
+            if let Some(port) = req.config.port
+                && port == 0 {
                     return Err(ApiError::BadRequest(
                         "Syslog port must be between 1 and 65535.".into(),
                     ));
                 }
-            }
             let transport = req.config.transport.trim().to_ascii_lowercase();
-            if !transport.is_empty() && !matches!(transport.as_str(), "udp" | "tcp") {
+            if !transport.is_empty() && !matches!(transport.as_str(), "udp" | "tcp" | "tls") {
                 return Err(ApiError::BadRequest(
-                    "Syslog transport must be 'udp' or 'tcp'.".into(),
+                    "Syslog transport must be 'udp', 'tcp', or 'tls'.".into(),
                 ));
             }
             let format = req.config.format.trim().to_ascii_lowercase();
@@ -434,37 +424,53 @@ pub fn format_syslog_message(cfg: &LogSinkConfig, dto: &AuditEventDto) -> String
     }
 }
 
+fn build_syslog_tls_connector() -> Result<TlsConnector, String> {
+    let mut root_store = RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // Uses the existing `ring` crypto backend to avoid adding aws-lc-rs CMake/NASM build deps.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed to initialize TLS protocol versions: {e}"))?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(tls_cfg)))
+}
+
 pub async fn deliver_to_sink(
     http: &Client,
     sink: &CachedLogSink,
     dto: &AuditEventDto,
+    allow_unsafe_urls: bool,
 ) -> Result<(), String> {
     match sink.sink_type.as_str() {
         "webhook" => {
+            let validated_url =
+                validate_outbound_url(sink.config.url.trim(), allow_unsafe_urls).await?;
             let body = serde_json::to_vec(dto).map_err(|e| format!("Failed to serialize event: {e}"))?;
             let timeout = Duration::from_secs(sink.config.timeout_secs.unwrap_or(5).clamp(1, 30));
             let mut req = http
-                .post(sink.config.url.trim())
+                .post(validated_url)
                 .timeout(timeout)
                 .header("content-type", "application/json")
                 .header("X-Bastion-Event", &dto.event_type)
                 .header("X-Bastion-Hash", &dto.event_hash);
 
             for (k, v) in &sink.config.custom_headers {
-                if !is_forbidden_custom_header(k) {
-                    if let (Ok(hk), Ok(hv)) = (
+                if !is_forbidden_custom_header(k)
+                    && let (Ok(hk), Ok(hv)) = (
                         HeaderName::from_bytes(k.trim().as_bytes()),
                         HeaderValue::from_str(v),
                     ) {
                         req = req.header(hk, hv);
                     }
-                }
             }
 
             if !sink.secret.is_empty() {
                 let auth_hdr = sink.config.auth_header_name.trim();
-                if !auth_hdr.is_empty() {
-                    if let Ok(hk) = HeaderName::from_bytes(auth_hdr.as_bytes()) {
+                if !auth_hdr.is_empty()
+                    && let Ok(hk) = HeaderName::from_bytes(auth_hdr.as_bytes()) {
                         let val = if auth_hdr.eq_ignore_ascii_case("authorization")
                             && !sink.secret.to_ascii_lowercase().starts_with("bearer ")
                             && !sink.secret.to_ascii_lowercase().starts_with("basic ")
@@ -477,7 +483,6 @@ pub async fn deliver_to_sink(
                             req = req.header(hk, hv);
                         }
                     }
-                }
                 let hmac_hdr = if !sink.config.hmac_header.trim().is_empty() {
                     sink.config.hmac_header.trim()
                 } else if auth_hdr.is_empty() {
@@ -508,16 +513,41 @@ pub async fn deliver_to_sink(
         }
         "syslog" => {
             let host = sink.config.host.trim();
-            let port = sink.config.port.unwrap_or(514);
             let transport = sink.config.transport.trim().to_ascii_lowercase();
+            let default_port = if transport == "tls" { 6514 } else { 514 };
+            let port = sink.config.port.unwrap_or(default_port);
             let msg = format_syslog_message(&sink.config, dto);
-            let target = lookup_host((host, port))
-                .await
-                .map_err(|e| format!("DNS resolve failed for {host}:{port}: {e}"))?
-                .next()
-                .ok_or_else(|| format!("No IP address resolved for {host}:{port}"))?;
+            let target = validate_outbound_host(host, port, allow_unsafe_urls).await?;
 
-            if transport == "tcp" {
+            if transport == "tls" {
+                let connector = build_syslog_tls_connector()?;
+                let server_name = ServerName::try_from(host.to_string())
+                    .map_err(|e| format!("Invalid TLS server name '{host}': {e}"))?;
+                let tcp = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    TcpStream::connect(target),
+                )
+                .await
+                .map_err(|_| format!("Syslog TLS TCP connect timed out ({host}:{port})"))?
+                .map_err(|e| format!("Syslog TLS TCP connect failed ({host}:{port}): {e}"))?;
+                let mut tls_stream = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    connector.connect(server_name, tcp),
+                )
+                .await
+                .map_err(|_| format!("Syslog TLS handshake timed out ({host}:{port})"))?
+                .map_err(|e| format!("Syslog TLS handshake failed ({host}:{port}): {e}"))?;
+                let mut payload = msg.into_bytes();
+                payload.push(b'\n');
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    tls_stream.write_all(&payload).await?;
+                    tls_stream.flush().await?;
+                    tls_stream.shutdown().await
+                })
+                .await
+                .map_err(|_| format!("Syslog TLS write timed out ({host}:{port})"))?
+                .map_err(|e| format!("Syslog TLS write failed ({host}:{port}): {e}"))?;
+            } else if transport == "tcp" {
                 let mut stream = tokio::time::timeout(
                     Duration::from_secs(5),
                     TcpStream::connect(target),
@@ -553,11 +583,10 @@ async fn load_enabled_sinks(state: &AppState) -> Vec<CachedLogSink> {
     let now = Instant::now();
     {
         let guard = state.sinks_cache.read().await;
-        if let Some((items, expires_at)) = &*guard {
-            if *expires_at > now {
+        if let Some((items, expires_at)) = &*guard
+            && *expires_at > now {
                 return items.clone();
             }
-        }
     }
 
     let rows: Result<Vec<LogSinkRow>, sqlx::Error> = sqlx::query_as(
@@ -578,7 +607,7 @@ async fn load_enabled_sinks(state: &AppState) -> Vec<CachedLogSink> {
             .into_iter()
             .map(|r| {
                 let config: LogSinkConfig = serde_json::from_value(r.config).unwrap_or_default();
-                let secret = decrypt_secret(&state.config.vault_key, &r.secret_encrypted)
+                let secret = decrypt_secret_with_config(&state.config, &r.secret_encrypted)
                     .unwrap_or_default();
                 CachedLogSink {
                     id: r.id,
@@ -628,16 +657,35 @@ async fn update_delivery_stats(state: &AppState, sink_id: &str, result: &Result<
 
 pub fn dispatch_to_configured_sinks(state: AppState, dto: AuditEventDto) {
     tokio::spawn(async move {
+        let Ok(_permit) = state.sink_semaphore.clone().acquire_owned().await else {
+            return;
+        };
         let sinks = load_enabled_sinks(&state).await;
+        let allow_unsafe = state.config.allow_unsafe_outbound_urls;
         for sink in sinks {
             if !matches_event_filter(&sink.event_filter, &dto.event_type) {
                 continue;
             }
-            let res = deliver_to_sink(&state.http, &sink, &dto).await;
-            if let Err(ref err) = res {
-                tracing::warn!(sink_id = %sink.id, sink_name = %sink.name, error = %err, "Failed to deliver audit event to log sink");
+            let backoffs = [Duration::from_secs(1), Duration::from_secs(3)];
+            let mut last_res = deliver_to_sink(&state.http, &sink, &dto, allow_unsafe).await;
+            if last_res.is_err() {
+                for delay in backoffs {
+                    tokio::time::sleep(delay).await;
+                    last_res = deliver_to_sink(&state.http, &sink, &dto, allow_unsafe).await;
+                    if last_res.is_ok() {
+                        break;
+                    }
+                }
             }
-            update_delivery_stats(&state, &sink.id, &res).await;
+            if let Err(ref err) = last_res {
+                tracing::warn!(
+                    sink_id = %sink.id,
+                    sink_name = %sink.name,
+                    error = %err,
+                    "Failed to deliver audit event to log sink after retries"
+                );
+            }
+            update_delivery_stats(&state, &sink.id, &last_res).await;
         }
     });
 }
@@ -669,7 +717,7 @@ pub async fn create_log_sink(
     AdminUser(user): AdminUser,
     Json(payload): Json<UpsertLogSinkRequest>,
 ) -> ApiResult<(StatusCode, Json<LogSinkDto>)> {
-    validate_sink_request(&payload)?;
+    validate_sink_request(&payload, state.config.allow_unsafe_outbound_urls)?;
     let event_filter = normalize_event_filter(&payload.event_filter)?;
 
     let id = format!("sink-{}", Uuid::new_v4().simple());
@@ -728,7 +776,7 @@ pub async fn update_log_sink(
     Path(id): Path<String>,
     Json(payload): Json<UpsertLogSinkRequest>,
 ) -> ApiResult<Json<LogSinkDto>> {
-    validate_sink_request(&payload)?;
+    validate_sink_request(&payload, state.config.allow_unsafe_outbound_urls)?;
     let event_filter = normalize_event_filter(&payload.event_filter)?;
 
     let existing: Option<LogSinkRow> = sqlx::query_as(
@@ -868,7 +916,7 @@ pub async fn test_log_sink(
     .ok_or_else(|| ApiError::NotFound(format!("Log sink '{id}' not found.")))?;
 
     let config: LogSinkConfig = serde_json::from_value(row.config.clone()).unwrap_or_default();
-    let secret = decrypt_secret(&state.config.vault_key, &row.secret_encrypted)?;
+    let secret = decrypt_secret_with_config(&state.config, &row.secret_encrypted)?;
     let sink = CachedLogSink {
         id: row.id.clone(),
         name: row.name.clone(),
@@ -893,7 +941,7 @@ pub async fn test_log_sink(
         event_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
     };
 
-    let res = deliver_to_sink(&state.http, &sink, &sample).await;
+    let res = deliver_to_sink(&state.http, &sink, &sample, state.config.allow_unsafe_outbound_urls).await;
     update_delivery_stats(&state, &sink.id, &res).await;
 
     match res {
@@ -985,5 +1033,42 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json_msg).expect("valid JSON");
         assert_eq!(parsed["eventType"], "AUTH_LOGIN_SUCCESS");
         assert_eq!(parsed["actor"], "alice");
+    }
+
+    #[test]
+    fn validates_syslog_tls_and_blocks_ssrf_targets() {
+        let tls_sink = UpsertLogSinkRequest {
+            name: "siem-tls".into(),
+            sink_type: "syslog".into(),
+            enabled: true,
+            description: String::new(),
+            config: LogSinkConfig {
+                host: "siem.corp.local".into(),
+                port: Some(6514),
+                transport: "tls".into(),
+                format: "rfc5424".into(),
+                ..Default::default()
+            },
+            secret: None,
+            clear_secret: false,
+            event_filter: vec![],
+        };
+        assert!(validate_sink_request(&tls_sink, false).is_ok());
+
+        let ssrf_hook = UpsertLogSinkRequest {
+            name: "bad-hook".into(),
+            sink_type: "webhook".into(),
+            enabled: true,
+            description: String::new(),
+            config: LogSinkConfig {
+                url: "http://169.254.169.254/latest/meta-data/".into(),
+                ..Default::default()
+            },
+            secret: None,
+            clear_secret: false,
+            event_filter: vec![],
+        };
+        assert!(validate_sink_request(&ssrf_hook, false).is_err());
+        assert!(validate_sink_request(&ssrf_hook, true).is_ok());
     }
 }

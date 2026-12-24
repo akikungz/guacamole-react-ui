@@ -26,7 +26,7 @@ limit_req_zone $binary_remote_addr zone=bastion_api:10m rate=30r/s;
 limit_req_status 429;
 
 server {
-    listen 80;
+    listen 8080;
     server_name _;
 
     server_tokens off;

@@ -342,11 +342,10 @@ impl UpsertRecentRequest {
         if self.name.trim().is_empty() || self.name.len() > 255 {
             return Err(ApiError::BadRequest("name must be 1..255 characters.".into()));
         }
-        if let Some(thumb) = &self.thumbnail {
-            if thumb.len() > MAX_THUMBNAIL_LEN {
+        if let Some(thumb) = &self.thumbnail
+            && thumb.len() > MAX_THUMBNAIL_LEN {
                 return Err(ApiError::BadRequest("thumbnail exceeds 256 KB limit.".into()));
             }
-        }
         Ok(())
     }
 }
@@ -580,11 +579,10 @@ impl SessionAccessLogRequest {
                 "Access reason must be between 1 and 500 characters.".into(),
             ));
         }
-        if let Some(t) = &self.ticket_id {
-            if t.len() > 80 {
+        if let Some(t) = &self.ticket_id
+            && t.len() > 80 {
                 return Err(ApiError::BadRequest("ticketId must be 80 characters or fewer.".into()));
             }
-        }
         Ok(())
     }
 }
@@ -732,27 +730,24 @@ impl UpsertCredentialRequest {
                 "Domain must be 255 characters or fewer.".into(),
             ));
         }
-        if let Some(pw) = &self.password {
-            if pw.len() > 4096 {
+        if let Some(pw) = &self.password
+            && pw.len() > 4096 {
                 return Err(ApiError::BadRequest(
                     "Password exceeds maximum length (4096 characters).".into(),
                 ));
             }
-        }
-        if let Some(pk) = &self.private_key {
-            if pk.len() > 32768 {
+        if let Some(pk) = &self.private_key
+            && pk.len() > 32768 {
                 return Err(ApiError::BadRequest(
                     "SSH private key exceeds maximum length (32 KB).".into(),
                 ));
             }
-        }
-        if let Some(pp) = &self.passphrase {
-            if pp.len() > 4096 {
+        if let Some(pp) = &self.passphrase
+            && pp.len() > 4096 {
                 return Err(ApiError::BadRequest(
                     "Key passphrase exceeds maximum length (4096 characters).".into(),
                 ));
             }
-        }
 
         if is_create {
             if auth_type == "password" {

@@ -18,7 +18,7 @@ services:
     environment:
       CUSTOM_API_UPSTREAM: http://custom-api:3001
     ports:
-      - target: 80
+      - target: 8080
         published: "8080"
         protocol: tcp
     networks:
@@ -32,7 +32,7 @@ services:
           description:
             en_us: Internal URL of the Rust Bastion Gateway & customization API
       ports:
-        - container: "80"
+        - container: "8080"
           description:
             en_us: Web UI HTTP Port
 

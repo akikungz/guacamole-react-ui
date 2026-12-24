@@ -463,7 +463,7 @@ pub async fn list_cluster_active_tunnels(state: &AppState) -> Vec<ActiveTunnelRe
     }
 
     // Ensure consistent newest-first ordering across merged local/DB records.
-    results.sort_by(|a, b| b.started_epoch_ms.cmp(&a.started_epoch_ms));
+    results.sort_by_key(|a| std::cmp::Reverse(a.started_epoch_ms));
     let _ = now_epoch_ms();
     results
 }
@@ -601,19 +601,16 @@ async fn sync_local_tunnels_heartbeat(state: &AppState) {
     .bind(&state.instance_id)
     .fetch_all(&state.db)
     .await
-    {
-        if !rows.is_empty() {
+        && !rows.is_empty() {
             let guard = state.active_tunnels.read().await;
             for (sid,) in rows {
-                if let Some(tracker) = guard.get(&sid) {
-                    if !tracker.is_killed() {
+                if let Some(tracker) = guard.get(&sid)
+                    && !tracker.is_killed() {
                         tracing::info!(session_id = %sid, "Applying kill_requested from DB poll");
                         tracker.request_kill();
                     }
-                }
             }
         }
-    }
 
     // Best-effort dead-pod row cleanup guarded by an advisory lock.
     if let Ok(mut tx) = state.db.begin().await {

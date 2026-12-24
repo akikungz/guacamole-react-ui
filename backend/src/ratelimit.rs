@@ -47,15 +47,14 @@ fn prune_rate_buckets(map: &mut HashMap<String, RateBucket>, now: Instant, max_i
     if map.len() > MAX_MAP_SOFT_LIMIT {
         map.retain(|_, v| now.saturating_duration_since(v.window_start) < max_idle);
     }
-    if map.len() >= MAX_MAP_HARD_LIMIT {
-        if let Some(oldest_key) = map
+    if map.len() >= MAX_MAP_HARD_LIMIT
+        && let Some(oldest_key) = map
             .iter()
             .min_by_key(|(_, v)| v.window_start)
             .map(|(k, _)| k.clone())
         {
             map.remove(&oldest_key);
         }
-    }
 }
 
 fn prune_failure_buckets(map: &mut HashMap<String, FailureBucket>, now: Instant) {
@@ -66,30 +65,28 @@ fn prune_failure_buckets(map: &mut HashMap<String, FailureBucket>, now: Instant)
             locked || recent
         });
     }
-    if map.len() >= MAX_MAP_HARD_LIMIT {
-        if let Some(oldest_key) = map
+    if map.len() >= MAX_MAP_HARD_LIMIT
+        && let Some(oldest_key) = map
             .iter()
             .min_by_key(|(_, v)| v.window_start)
             .map(|(k, _)| k.clone())
         {
             map.remove(&oldest_key);
         }
-    }
 }
 
 fn prune_audit_throttles(map: &mut HashMap<String, Instant>, now: Instant) {
     if map.len() > MAX_MAP_SOFT_LIMIT {
         map.retain(|_, ts| now.saturating_duration_since(*ts) < AUDIT_THROTTLE_WINDOW);
     }
-    if map.len() >= MAX_MAP_HARD_LIMIT {
-        if let Some(oldest_key) = map
+    if map.len() >= MAX_MAP_HARD_LIMIT
+        && let Some(oldest_key) = map
             .iter()
             .min_by_key(|(_, ts)| **ts)
             .map(|(k, _)| k.clone())
         {
             map.remove(&oldest_key);
         }
-    }
 }
 
 fn check_single_lockout(
@@ -122,13 +119,12 @@ fn record_single_failure(
         window_start: now,
         locked_until: None,
     });
-    if let Some(until) = entry.locked_until {
-        if until <= now {
+    if let Some(until) = entry.locked_until
+        && until <= now {
             entry.count = 0;
             entry.window_start = now;
             entry.locked_until = None;
         }
-    }
     if now.saturating_duration_since(entry.window_start) >= window {
         entry.count = 0;
         entry.window_start = now;
@@ -302,11 +298,10 @@ impl RateLimiter {
         let now = Instant::now();
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         prune_audit_throttles(&mut state.audit_throttles, now);
-        if let Some(last) = state.audit_throttles.get(key) {
-            if now.saturating_duration_since(*last) < AUDIT_THROTTLE_WINDOW {
+        if let Some(last) = state.audit_throttles.get(key)
+            && now.saturating_duration_since(*last) < AUDIT_THROTTLE_WINDOW {
                 return false;
             }
-        }
         state.audit_throttles.insert(key.to_string(), now);
         true
     }
@@ -326,7 +321,7 @@ mod tests {
         assert!(lim.check_rate_at("auth:1.2.3.4", 3, win, t0).is_ok());
         assert!(lim.check_rate_at("auth:1.2.3.4", 3, win, t0).is_ok());
         let err = lim.check_rate_at("auth:1.2.3.4", 3, win, t0).unwrap_err();
-        assert!(err >= 1 && err <= 60);
+        assert!((1..=60).contains(&err));
 
         // Other IPs unaffected
         assert!(lim.check_rate_at("auth:5.6.7.8", 3, win, t0).is_ok());

@@ -130,6 +130,130 @@ pub fn decrypt_secret(key: &[u8; 32], stored: &str) -> Result<String, ApiError> 
         .map_err(|_| ApiError::Internal("Decrypted credential secret is not valid UTF-8".into()))
 }
 
+/// Decrypt using `primary`, falling back to `previous` during zero-downtime vault key rotation.
+pub fn decrypt_secret_with_fallback(
+    primary: &[u8; 32],
+    previous: Option<&[u8; 32]>,
+    stored: &str,
+) -> Result<String, ApiError> {
+    match decrypt_secret(primary, stored) {
+        Ok(plain) => Ok(plain),
+        Err(err) => {
+            if let Some(prev) = previous {
+                decrypt_secret(prev, stored)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Decrypt a stored vault secret using the active config (`CREDENTIAL_VAULT_KEY` + optional previous key).
+pub fn decrypt_secret_with_config(
+    cfg: &crate::config::Config,
+    stored: &str,
+) -> Result<String, ApiError> {
+    decrypt_secret_with_fallback(&cfg.vault_key, cfg.vault_key_previous.as_ref(), stored)
+}
+
+/// Re-encrypt every encrypted secret field across all vault tables from
+/// `CREDENTIAL_VAULT_KEY_PREVIOUS` (or current key) to `CREDENTIAL_VAULT_KEY`.
+pub async fn run_reencrypt_vault_cli(
+    db: &sqlx::PgPool,
+    cfg: &crate::config::Config,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !cfg.vault_key_explicit {
+        return Err("CREDENTIAL_VAULT_KEY must be explicitly set before running reencrypt-vault.".into());
+    }
+    let mut tx = db.begin().await?;
+    let mut creds_updated = 0usize;
+    let mut idps_updated = 0usize;
+    let mut sinks_updated = 0usize;
+    let mut tickets_updated = 0usize;
+
+    let cred_rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, secret_password, secret_priv_key, secret_passphrase FROM guac_ui_credentials",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, pw_enc, pk_enc, pp_enc) in cred_rows {
+        let pw = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &pw_enc)?)?;
+        let pk = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &pk_enc)?)?;
+        let pp = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &pp_enc)?)?;
+        sqlx::query(
+            "UPDATE guac_ui_credentials SET secret_password = $2, secret_priv_key = $3, secret_passphrase = $4, updated_at = NOW() WHERE id = $1",
+        )
+        .bind(&id)
+        .bind(&pw)
+        .bind(&pk)
+        .bind(&pp)
+        .execute(&mut *tx)
+        .await?;
+        creds_updated += 1;
+    }
+
+    let idp_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, secret_encrypted FROM guac_ui_identity_providers WHERE secret_encrypted <> ''",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, sec_enc) in idp_rows {
+        let reenc = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &sec_enc)?)?;
+        sqlx::query(
+            "UPDATE guac_ui_identity_providers SET secret_encrypted = $2, updated_at = NOW() WHERE id = $1",
+        )
+        .bind(&id)
+        .bind(&reenc)
+        .execute(&mut *tx)
+        .await?;
+        idps_updated += 1;
+    }
+
+    let sink_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, secret_encrypted FROM guac_ui_log_sinks WHERE secret_encrypted <> ''",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, sec_enc) in sink_rows {
+        let reenc = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &sec_enc)?)?;
+        sqlx::query(
+            "UPDATE guac_ui_log_sinks SET secret_encrypted = $2, updated_at = NOW() WHERE id = $1",
+        )
+        .bind(&id)
+        .bind(&reenc)
+        .execute(&mut *tx)
+        .await?;
+        sinks_updated += 1;
+    }
+
+    let ticket_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT ticket, auth_payload_encrypted FROM guac_ui_oidc_tickets WHERE auth_payload_encrypted <> ''",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (ticket, payload_enc) in ticket_rows {
+        let reenc = encrypt_secret(&cfg.vault_key, &decrypt_secret_with_config(cfg, &payload_enc)?)?;
+        sqlx::query(
+            "UPDATE guac_ui_oidc_tickets SET auth_payload_encrypted = $2 WHERE ticket = $1",
+        )
+        .bind(&ticket)
+        .bind(&reenc)
+        .execute(&mut *tx)
+        .await?;
+        tickets_updated += 1;
+    }
+
+    tx.commit().await?;
+    tracing::info!(
+        credentials = creds_updated,
+        identity_providers = idps_updated,
+        log_sinks = sinks_updated,
+        sso_tickets = tickets_updated,
+        "Vault re-encryption complete"
+    );
+    Ok(())
+}
+
 /// Normalize PEM / OpenSSH private keys to LF line endings with a trailing newline
 /// (required by libssh2 inside guacd when parsing keys pasted from Windows).
 pub fn normalize_private_key(raw: &str) -> String {
@@ -535,7 +659,7 @@ pub async fn update_credential(
         let pw = match payload.password.as_deref() {
             Some(s) if !s.is_empty() => s.to_string(),
             _ if existing.auth_type == "password" => {
-                decrypt_secret(key, &existing.secret_password)?
+                decrypt_secret_with_config(&state.config, &existing.secret_password)?
             }
             _ => {
                 return Err(ApiError::BadRequest(
@@ -556,7 +680,7 @@ pub async fn update_credential(
         let pk = match payload.private_key.as_deref() {
             Some(s) if !s.trim().is_empty() => normalize_private_key(s),
             _ if existing.auth_type == "ssh-key" => {
-                decrypt_secret(key, &existing.secret_priv_key)?
+                decrypt_secret_with_config(&state.config, &existing.secret_priv_key)?
             }
             _ => {
                 return Err(ApiError::BadRequest(
@@ -576,12 +700,12 @@ pub async fn update_credential(
             if !s.is_empty() {
                 s.to_string()
             } else if existing.auth_type == "ssh-key" {
-                decrypt_secret(key, &existing.secret_passphrase)?
+                decrypt_secret_with_config(&state.config, &existing.secret_passphrase)?
             } else {
                 String::new()
             }
         } else if existing.auth_type == "ssh-key" {
-            decrypt_secret(key, &existing.secret_passphrase)?
+            decrypt_secret_with_config(&state.config, &existing.secret_passphrase)?
         } else {
             String::new()
         };
@@ -834,16 +958,15 @@ pub async fn resolve_shared_credential_for_user(
         ));
     }
 
-    let key = &state.config.vault_key;
     Ok(ResolvedSharedCredential {
         id: row.id,
         name: row.name,
         auth_type: row.auth_type,
         username: row.username,
         domain: row.domain,
-        password: decrypt_secret(key, &row.secret_password)?,
-        private_key: decrypt_secret(key, &row.secret_priv_key)?,
-        passphrase: decrypt_secret(key, &row.secret_passphrase)?,
+        password: decrypt_secret_with_config(&state.config, &row.secret_password)?,
+        private_key: decrypt_secret_with_config(&state.config, &row.secret_priv_key)?,
+        passphrase: decrypt_secret_with_config(&state.config, &row.secret_passphrase)?,
     })
 }
 
@@ -998,6 +1121,13 @@ mod tests {
         // Empty string stays empty.
         assert_eq!(encrypt_secret(&key, "").unwrap(), "");
         assert_eq!(decrypt_secret(&key, "").unwrap(), "");
+
+        // Rotation fallback decrypts old ciphertext under previous key.
+        assert_eq!(
+            decrypt_secret_with_fallback(&wrong_key, Some(&key), &ct1).unwrap(),
+            secret
+        );
+        assert!(decrypt_secret_with_fallback(&wrong_key, None, &ct1).is_err());
     }
 
     #[test]

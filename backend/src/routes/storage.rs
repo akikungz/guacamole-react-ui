@@ -143,11 +143,10 @@ fn scan_recording_dirs_sync(base_path: &FsPath) -> Vec<ScannedRecordingDir> {
                 }
                 files_count += 1;
                 total_bytes = total_bytes.saturating_add(cmeta.len());
-                if let Ok(mtime) = cmeta.modified() {
-                    if mtime > latest_mtime {
+                if let Ok(mtime) = cmeta.modified()
+                    && mtime > latest_mtime {
                         latest_mtime = mtime;
                     }
-                }
             }
         }
 
@@ -235,12 +234,11 @@ pub async fn get_recording_storage(
                         .unwrap_or(d.latest_mtime_ms),
                 );
             }
-            if let Some(cutoff) = cutoff_ms {
-                if d.latest_mtime_ms > 0 && d.latest_mtime_ms < cutoff {
+            if let Some(cutoff) = cutoff_ms
+                && d.latest_mtime_ms > 0 && d.latest_mtime_ms < cutoff {
                     expired_dirs_count += 1;
                     expired_bytes = expired_bytes.saturating_add(d.total_bytes);
                 }
-            }
         }
 
         RecordingStorageStatus {

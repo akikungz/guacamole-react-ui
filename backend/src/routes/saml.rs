@@ -31,6 +31,7 @@ use x509_parser::parse_x509_certificate;
 use crate::{
     auth::extract_client_ip,
     error::ApiResult,
+    netsec::validate_outbound_url,
     routes::{
         audit::record_audit_event,
         credentials::encrypt_secret,
@@ -180,11 +181,10 @@ pub fn parse_idp_metadata_xml(xml: &str) -> Result<IdpMetadata, String> {
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
         {
-            if let Some(text) = cert_node.text() {
-                if let Ok(mut parsed) = parse_x509_certs_from_pem_or_b64(text) {
+            if let Some(text) = cert_node.text()
+                && let Ok(mut parsed) = parse_x509_certs_from_pem_or_b64(text) {
                     certs.append(&mut parsed);
                 }
-            }
         }
     }
 
@@ -334,11 +334,10 @@ fn write_c14n_elem(
             };
             (p, aq)
         };
-        if let Some(p) = attr_prefix {
-            if p != "xml" {
+        if let Some(p) = attr_prefix
+            && p != "xml" {
                 utilized_prefixes.insert(p);
             }
-        }
         attrs.push((ns_uri.to_string(), local.to_string(), attr_qname, attr.value().to_string()));
     }
 
@@ -355,14 +354,12 @@ fn write_c14n_elem(
         }
 
         // If element is in no namespace, undeclare default namespace only if previously emitted non-empty.
-        if elem.tag_name().namespace().is_none() {
-            if let Some(prev) = parent_rendered.get("") {
-                if !prev.is_empty() {
+        if elem.tag_name().namespace().is_none()
+            && let Some(prev) = parent_rendered.get("")
+                && !prev.is_empty() {
                     ns_to_emit.push((String::new(), String::new()));
                     next_rendered.insert(String::new(), String::new());
                 }
-            }
-        }
 
         for p in candidate_prefixes {
             if let Some(uri) = cur_ns.get(&p) {
@@ -433,8 +430,8 @@ fn write_c14n_elem(
             if let Some(t) = child.text() {
                 out.push_str(&xml_escape_text(t));
             }
-        } else if child.is_pi() {
-            if let Some(pi) = child.pi() {
+        } else if child.is_pi()
+            && let Some(pi) = child.pi() {
                 out.push_str("<?");
                 out.push_str(pi.target);
                 if let Some(val) = pi.value {
@@ -443,7 +440,6 @@ fn write_c14n_elem(
                 }
                 out.push_str("?>");
             }
-        }
     }
 
     out.push_str("</");
@@ -491,7 +487,13 @@ fn compute_digest(alg_uri: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn verify_sig_bytes(alg_uri: &str, signed_info_c14n: &[u8], sig_bytes: &[u8], certs: &[ParsedIdpCert]) -> Result<(), String> {
+fn verify_sig_bytes(
+    alg_uri: &str,
+    signed_info_c14n: &[u8],
+    sig_bytes: &[u8],
+    certs: &[ParsedIdpCert],
+    allow_legacy_sha1: bool,
+) -> Result<(), String> {
     for cert in certs {
         let verified = match alg_uri {
             "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" if cert.alg_oid == OID_RSA_ENCRYPTION => {
@@ -510,6 +512,12 @@ fn verify_sig_bytes(alg_uri: &str, signed_info_c14n: &[u8], sig_bytes: &[u8], ce
                     .is_ok()
             }
             "http://www.w3.org/2000/09/xmldsig#rsa-sha1" if cert.alg_oid == OID_RSA_ENCRYPTION => {
+                if !allow_legacy_sha1 {
+                    return Err(
+                        "Legacy RSA-SHA1 SAML signatures are disabled (set ALLOW_LEGACY_SAML_SHA1=true only if required by a legacy IdP)."
+                            .into(),
+                    );
+                }
                 UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, &cert.public_key_bytes)
                     .verify(signed_info_c14n, sig_bytes)
                     .is_ok()
@@ -537,6 +545,7 @@ fn verify_single_signature_element(
     target_elem: Node<'_, '_>,
     sig_elem: Node<'_, '_>,
     certs: &[ParsedIdpCert],
+    allow_legacy_sha1: bool,
 ) -> Result<(), String> {
     let target_id = target_elem
         .attribute("ID")
@@ -608,7 +617,8 @@ fn verify_single_signature_element(
             }
         }
     }
-    let exclude_id = if saw_enveloped { Some(sig_elem.id()) } else { Some(sig_elem.id()) };
+    let _ = saw_enveloped;
+    let exclude_id = Some(sig_elem.id());
     let digest_alg = reference
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "DigestMethod")
@@ -635,14 +645,30 @@ fn verify_single_signature_element(
     let sig_bytes = decode_b64_compact(sig_val_b64)?;
 
     let signed_info_c14n = canonicalize_xml_node(signed_info, si_exclusive, &si_prefixes, None);
-    verify_sig_bytes(sig_method_alg, signed_info_c14n.as_bytes(), &sig_bytes, certs)
+    verify_sig_bytes(
+        sig_method_alg,
+        signed_info_c14n.as_bytes(),
+        &sig_bytes,
+        certs,
+        allow_legacy_sha1,
+    )
+}
+
+/// Strictly verify SAMLResponse signature against anti-XSW rules (legacy RSA-SHA1 disabled by default).
+#[cfg(test)]
+pub fn verify_saml_response_signature(xml: &str, certs: &[ParsedIdpCert]) -> Result<(), String> {
+    verify_saml_response_signature_with_options(xml, certs, false)
 }
 
 /// Strictly verify SAMLResponse signature against anti-XSW rules:
 /// - Rejects documents with >1 `<Assertion>` anywhere in the tree.
 /// - Rejects duplicate `ID` attributes anywhere in the document.
 /// - Accepts `<ds:Signature>` ONLY as a direct child of `<Response>` or its sole direct `<Assertion>`.
-pub fn verify_saml_response_signature(xml: &str, certs: &[ParsedIdpCert]) -> Result<(), String> {
+pub fn verify_saml_response_signature_with_options(
+    xml: &str,
+    certs: &[ParsedIdpCert],
+    allow_legacy_sha1: bool,
+) -> Result<(), String> {
     if certs.is_empty() {
         return Err("No IdP signing certificates configured.".into());
     }
@@ -688,10 +714,10 @@ pub fn verify_saml_response_signature(xml: &str, certs: &[ParsedIdpCert]) -> Res
     }
 
     if let Some(sig) = resp_sig {
-        verify_single_signature_element(response, sig, certs)?;
+        verify_single_signature_element(response, sig, certs, allow_legacy_sha1)?;
     }
     if let Some(sig) = assert_sig {
-        verify_single_signature_element(assertion, sig, certs)?;
+        verify_single_signature_element(assertion, sig, certs, allow_legacy_sha1)?;
     }
     Ok(())
 }
@@ -710,20 +736,29 @@ pub fn build_sp_metadata_xml(sp_entity_id: &str, acs_url: &str) -> String {
     )
 }
 
-fn derive_saml_urls(headers: &HeaderMap, provider_id: &str, cfg: &IdentityProviderConfig) -> (String, String) {
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("http").trim())
-        .filter(|s| matches!(*s, "http" | "https"))
-        .unwrap_or("http");
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("localhost").trim())
-        .unwrap_or("localhost");
-    let base = format!("{proto}://{host}");
+fn derive_saml_urls(
+    headers: &HeaderMap,
+    provider_id: &str,
+    cfg: &IdentityProviderConfig,
+    public_base_url: Option<&str>,
+) -> (String, String) {
+    let base = if let Some(explicit) = public_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        explicit.trim_end_matches('/').to_string()
+    } else {
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or("http").trim())
+            .filter(|s| matches!(*s, "http" | "https"))
+            .unwrap_or("http");
+        let host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get("host"))
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or("localhost").trim())
+            .unwrap_or("localhost");
+        format!("{proto}://{host}")
+    };
     let acs_url = if cfg.acs_url.trim().is_empty() {
         format!("{base}/custom-api/auth/saml/{provider_id}/acs")
     } else {
@@ -742,9 +777,14 @@ async fn resolve_idp_config(
     cfg: &IdentityProviderConfig,
 ) -> Result<(String, String, Vec<ParsedIdpCert>), String> {
     if !cfg.idp_metadata_url.trim().is_empty() {
+        let validated_url = validate_outbound_url(
+            cfg.idp_metadata_url.trim(),
+            state.config.allow_unsafe_outbound_urls,
+        )
+        .await?;
         let resp = state
             .http
-            .get(cfg.idp_metadata_url.trim())
+            .get(validated_url)
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -768,11 +808,10 @@ async fn resolve_idp_config(
             cfg.idp_entity_id.trim().to_string()
         };
         let mut certs = meta.certs;
-        if !cfg.idp_certificate_pem.trim().is_empty() {
-            if let Ok(mut extra) = parse_x509_certs_from_pem_or_b64(&cfg.idp_certificate_pem) {
+        if !cfg.idp_certificate_pem.trim().is_empty()
+            && let Ok(mut extra) = parse_x509_certs_from_pem_or_b64(&cfg.idp_certificate_pem) {
                 certs.append(&mut extra);
             }
-        }
         return Ok((entity, sso, certs));
     }
 
@@ -845,7 +884,12 @@ pub async fn saml_metadata(
         return (StatusCode::NOT_FOUND, "SAML provider not found").into_response();
     };
     let cfg: IdentityProviderConfig = serde_json::from_value(row.config).unwrap_or_default();
-    let (sp_entity_id, acs_url) = derive_saml_urls(&headers, &row.id, &cfg);
+    let (sp_entity_id, acs_url) = derive_saml_urls(
+        &headers,
+        &row.id,
+        &cfg,
+        state.config.public_base_url.as_deref(),
+    );
     let xml = build_sp_metadata_xml(&sp_entity_id, &acs_url);
     (
         StatusCode::OK,
@@ -900,7 +944,12 @@ pub async fn saml_login_start(
         Err(msg) => return sso_error_redirect(&msg),
     };
 
-    let (sp_entity_id, acs_url) = derive_saml_urls(&headers, &row.id, &cfg);
+    let (sp_entity_id, acs_url) = derive_saml_urls(
+        &headers,
+        &row.id,
+        &cfg,
+        state.config.public_base_url.as_deref(),
+    );
     let request_id = format!("_guac_{}", Uuid::new_v4().simple());
     let issue_instant = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let return_to = sanitize_return_to(query.from.as_deref());
@@ -990,11 +1039,10 @@ fn extract_saml_attributes(
             if k.is_empty() {
                 continue;
             }
-            if let Some(vals) = attrs.get(k) {
-                if let Some(first) = vals.first() {
+            if let Some(vals) = attrs.get(k)
+                && let Some(first) = vals.first() {
                     return Some(first.clone());
                 }
-            }
         }
         None
     };
@@ -1136,10 +1184,17 @@ pub async fn saml_acs(
         Ok(res) => res,
         Err(msg) => return sso_error_redirect(&msg),
     };
-    let (sp_entity_id, acs_url) = derive_saml_urls(&headers, &row.id, &cfg);
+    let (sp_entity_id, acs_url) = derive_saml_urls(
+        &headers,
+        &row.id,
+        &cfg,
+        state.config.public_base_url.as_deref(),
+    );
 
-    // 1. Validate XML signature first (strict anti-XSW checks).
-    if let Err(err) = verify_saml_response_signature(&xml, &certs) {
+    // 1. Validate XML signature first (strict anti-XSW checks; RSA-SHA1 off by default).
+    if let Err(err) =
+        verify_saml_response_signature_with_options(&xml, &certs, state.config.allow_legacy_saml_sha1)
+    {
         tracing::warn!(provider = %row.name, error = %err, "SAML signature verification failed");
         record_audit_event(
             &state,
@@ -1202,11 +1257,10 @@ pub async fn saml_acs(
     }
 
     // 4. Validate Destination if provided.
-    if let Some(dest) = response.attribute("Destination").map(str::trim).filter(|s| !s.is_empty()) {
-        if dest.trim_end_matches('/') != acs_url.trim_end_matches('/') {
+    if let Some(dest) = response.attribute("Destination").map(str::trim).filter(|s| !s.is_empty())
+        && dest.trim_end_matches('/') != acs_url.trim_end_matches('/') {
             return sso_error_redirect("SAMLResponse Destination does not match ACS URL.");
         }
-    }
 
     let Some(assertion) = response
         .children()
@@ -1234,25 +1288,24 @@ pub async fn saml_acs(
     }
 
     // 6. Validate Conditions (NotBefore, NotOnOrAfter ±60s, Audience).
+    let mut not_on_or_after_ts: Option<i64> = None;
     if let Some(conditions) = assertion
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "Conditions")
     {
         let now = Utc::now().timestamp();
-        if let Some(nb) = conditions.attribute("NotBefore") {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(nb) {
-                if now + CLOCK_SKEW_SECS < dt.timestamp() {
+        if let Some(nb) = conditions.attribute("NotBefore")
+            && let Ok(dt) = DateTime::parse_from_rfc3339(nb)
+                && now + CLOCK_SKEW_SECS < dt.timestamp() {
                     return sso_error_redirect("SAML assertion is not yet valid.");
                 }
-            }
-        }
-        if let Some(noa) = conditions.attribute("NotOnOrAfter") {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(noa) {
+        if let Some(noa) = conditions.attribute("NotOnOrAfter")
+            && let Ok(dt) = DateTime::parse_from_rfc3339(noa) {
+                not_on_or_after_ts = Some(dt.timestamp());
                 if now - CLOCK_SKEW_SECS >= dt.timestamp() {
                     return sso_error_redirect("SAML assertion has expired.");
                 }
             }
-        }
         let audiences: Vec<&str> = conditions
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "AudienceRestriction")
@@ -1265,6 +1318,52 @@ pub async fn saml_acs(
         if !audiences.is_empty() && !audiences.iter().any(|a| *a == sp_entity_id) {
             return sso_error_redirect("SAML Audience does not match SP Entity ID.");
         }
+    }
+
+    // 6b. Persistent Assertion ID replay protection (blocks replayed SP- and IdP-initiated assertions).
+    let assertion_id = assertion.attribute("ID").map(str::trim).unwrap_or("");
+    if assertion_id.is_empty() {
+        return sso_error_redirect("SAML Assertion is missing a required ID attribute.");
+    }
+    let now_utc = Utc::now();
+    let min_exp = now_utc + ChronoDuration::minutes(15);
+    let max_exp = now_utc + ChronoDuration::hours(24);
+    let replay_expires_at = not_on_or_after_ts
+        .and_then(|ts| DateTime::from_timestamp(ts, 0))
+        .map(|dt| dt + ChronoDuration::seconds(CLOCK_SKEW_SECS))
+        .map(|dt| dt.clamp(min_exp, max_exp))
+        .unwrap_or(min_exp);
+    let _ = sqlx::query("DELETE FROM guac_ui_saml_consumed_assertions WHERE expires_at < NOW()")
+        .execute(&state.db)
+        .await;
+    let recorded_assertion: Option<(String,)> = sqlx::query_as(
+        r#"
+        INSERT INTO guac_ui_saml_consumed_assertions (assertion_id, provider_id, expires_at)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (assertion_id) DO NOTHING
+        RETURNING assertion_id
+        "#,
+    )
+    .bind(assertion_id)
+    .bind(&row.id)
+    .bind(replay_expires_at)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    if recorded_assertion.is_none() {
+        record_audit_event(
+            &state,
+            "AUTH_LOGIN_FAILED",
+            "unknown",
+            &actor_ip,
+            "auth",
+            &row.name,
+            "SAML assertion replay detected",
+            json!({ "provider": row.name, "assertionId": assertion_id, "authMethod": "saml" }),
+        )
+        .await;
+        return sso_error_redirect("SAML assertion has already been used (replay detected).");
     }
 
     // 7. Extract claims, JIT provision, mint Guacamole token & one-time handoff ticket.
@@ -1505,17 +1604,17 @@ mod tests {
 
         // 1. Valid Assertion-signed response
         let assert_signed = sign_saml_element(unsigned, "</saml:Assertion>", "assert-1", &kp);
-        verify_saml_response_signature(&assert_signed, &[cert.clone()])
+        verify_saml_response_signature(&assert_signed, std::slice::from_ref(&cert))
             .expect("valid assertion-signed SAML");
 
         // 2. Valid Response-signed response
         let resp_signed = sign_saml_element(unsigned, "</samlp:Response>", "resp-1", &kp);
-        verify_saml_response_signature(&resp_signed, &[cert.clone()])
+        verify_saml_response_signature(&resp_signed, std::slice::from_ref(&cert))
             .expect("valid response-signed SAML");
 
         // 3. Tampered NameID must fail
         let tampered = assert_signed.replace(">alice<", ">admin<");
-        assert!(verify_saml_response_signature(&tampered, &[cert.clone()]).is_err());
+        assert!(verify_saml_response_signature(&tampered, std::slice::from_ref(&cert)).is_err());
 
         // 4. XSW dual-assertion injection must fail
         let xsw = assert_signed.replace(
@@ -1523,5 +1622,22 @@ mod tests {
             "<saml:Assertion ID=\"evil-2\"><saml:Subject><saml:NameID>admin</saml:NameID></saml:Subject></saml:Assertion></samlp:Response>",
         );
         assert!(verify_saml_response_signature(&xsw, &[cert]).is_err());
+
+        // 5. Legacy RSA-SHA1 must be rejected when allow_legacy_sha1 == false
+        let fake_rsa_cert = ParsedIdpCert {
+            alg_oid: OID_RSA_ENCRYPTION.into(),
+            public_key_bytes: vec![0u8; 32],
+            subject: "CN=legacy".into(),
+            not_after: i64::MAX,
+        };
+        let sha1_err = verify_sig_bytes(
+            "http://www.w3.org/2000/09/xmldsig#rsa-sha1",
+            b"data",
+            b"sig",
+            &[fake_rsa_cert],
+            false,
+        )
+        .unwrap_err();
+        assert!(sha1_err.contains("RSA-SHA1"));
     }
 }

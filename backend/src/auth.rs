@@ -120,11 +120,10 @@ pub fn extract_client_ip(headers: &HeaderMap) -> String {
 
     let xff_public = xff_hops.iter().rev().copied().find(|ip| !is_internal_or_loopback_ip(ip));
 
-    if let Some(real_ip) = xri {
-        if !is_internal_or_loopback_ip(real_ip) || xff_public.is_none() {
+    if let Some(real_ip) = xri
+        && (!is_internal_or_loopback_ip(real_ip) || xff_public.is_none()) {
             return real_ip.chars().take(64).collect();
         }
-    }
     if let Some(pub_ip) = xff_public {
         return pub_ip.chars().take(64).collect();
     }
@@ -200,11 +199,10 @@ pub async fn verify_token_str(
     }
     {
         let cache = state.auth_cache.read().await;
-        if let Some(entry) = cache.get(&token_hash) {
-            if entry.expires_at > now {
+        if let Some(entry) = cache.get(&token_hash)
+            && entry.expires_at > now {
                 return Ok(entry.user.clone());
             }
-        }
     }
 
     // Re-validate the Guacamole token against Apache Guacamole's /api/tokens endpoint.
@@ -292,9 +290,8 @@ pub async fn verify_token_str(
                 .header("Guacamole-Token", token)
                 .send()
                 .await
-            {
-                if perm_resp.status().is_success() {
-                    if let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
+                && perm_resp.status().is_success()
+                    && let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
                         if perms.system_permissions.iter().any(|p| p == "ADMINISTER") {
                             is_admin = true;
                             can_manage_templates = true;
@@ -308,8 +305,6 @@ pub async fn verify_token_str(
                             can_manage_templates = true;
                         }
                     }
-                }
-            }
         }
     }
 

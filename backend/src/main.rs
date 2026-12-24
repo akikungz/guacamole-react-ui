@@ -4,6 +4,7 @@ mod config;
 mod elector;
 mod error;
 mod models;
+mod netsec;
 mod ratelimit;
 mod routes;
 mod state;
@@ -114,6 +115,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Apply embedded SQLx migrations automatically on startup.
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("PostgreSQL customization & bastion hardening migrations applied");
+
+    if std::env::args().nth(1).as_deref() == Some("reencrypt-vault") {
+        routes::credentials::run_reencrypt_vault_cli(&db, &cfg).await?;
+        return Ok(());
+    }
 
     let state = AppState::new(db, cfg.clone());
     cluster::spawn_cluster_sync_task(state.clone());
