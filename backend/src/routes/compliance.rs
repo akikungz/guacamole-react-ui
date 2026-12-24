@@ -121,11 +121,10 @@ fn resolve_recording_file(base_dir: &str, uuid: &str, log_name: &str) -> Option<
     // Guacamole 1.6.0 keys `logs` entries by a generated UUID while the file on disk
     // written by our mandatory recording policy is named `recording`.
     for candidate_name in [log_name, "recording"] {
-        if let Ok(candidate) = dir.join(candidate_name).canonicalize() {
-            if candidate.starts_with(&base) && candidate.is_file() {
+        if let Ok(candidate) = dir.join(candidate_name).canonicalize()
+            && candidate.starts_with(&base) && candidate.is_file() {
                 return Some(candidate);
             }
-        }
     }
     None
 }

@@ -572,11 +572,18 @@ function LogSinkModal({
                   <label className="block text-xs font-medium text-ink-300 mb-1">Transport</label>
                   <select
                     value={config.transport ?? 'udp'}
-                    onChange={(e) => updateCfg('transport', e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      const curPort = config.port ?? 514
+                      updateCfg('transport', next)
+                      if (next === 'tls' && curPort === 514) updateCfg('port', 6514)
+                      else if (next !== 'tls' && curPort === 6514) updateCfg('port', 514)
+                    }}
                     className="field text-xs"
                   >
                     <option value="udp">UDP</option>
                     <option value="tcp">TCP (newline-delimited)</option>
+                    <option value="tls">TLS (RFC 5425 / port 6514)</option>
                   </select>
                 </div>
                 <div>

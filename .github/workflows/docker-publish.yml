@@ -45,8 +45,14 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Unit Tests
+        run: npm test
+
       - name: Type-check & Build
         run: npm run build
+
+      - name: Dependency Security Audit
+        run: npm audit --omit=dev --audit-level=high
 
   verify-rust-api:
     name: Test Rust Customization API
@@ -60,6 +66,8 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -74,8 +82,18 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: Run unit tests
         run: cargo test
+
+      - name: RustSec Dependency Audit
+        continue-on-error: true
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: backend
 
   build-and-push:
     name: Docker (${{ matrix.component }})
@@ -143,6 +161,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build and push image
         id: build
@@ -157,6 +176,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0}', matrix.component) || '' }}
+
+      - name: Scan Image with Trivy (Report CRITICAL/HIGH)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '0'
 
       - name: Generate build provenance attestation
         if: github.event_name != 'pull_request'

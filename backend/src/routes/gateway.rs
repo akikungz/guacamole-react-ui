@@ -25,11 +25,13 @@ use uuid::Uuid;
 use crate::{
     auth::{
         AuthUser, AuthenticatedUser, evict_cached_token, extract_client_ip,
-        extract_token_header, hash_token, verify_token_str,
+        extract_token_header, hash_token, is_user_disabled_in_db,
+        is_user_disabled_or_deleted_in_db, verify_token_str,
     },
-    error::ApiResult,
+    cluster::terminate_all_user_sessions,
+    error::{ApiError, ApiResult},
     routes::{
-        audit::record_audit_event,
+        audit::{find_disallowed_protocol, record_audit_event},
         compliance::index_history_recordings_from_json,
         credentials::{
             CREDENTIAL_SENTINEL_PARAM, ResolvedSharedCredential,
@@ -110,7 +112,9 @@ async fn authorize_tunnel_connect(
         });
     }
 
-    let user = verify_token_str(state, token).await.map_err(|_| TunnelReject {
+    let user = verify_token_str(state, token, actor_ip)
+        .await
+        .map_err(|_| TunnelReject {
         status: StatusCode::UNAUTHORIZED,
         guac_code: 769,
         message: "Invalid or expired Guacamole authentication token",
@@ -124,6 +128,57 @@ async fn authorize_tunnel_connect(
             message: "Unable to verify organization security policy",
         }
     })?;
+
+    if data_source == state.config.connection_data_source {
+        let mut target_protocols: Vec<String> = Vec::new();
+        if target_type == "c" {
+            if let Ok(conn_id) = target_id.trim().parse::<i32>()
+                && let Ok(Some(db_proto)) = sqlx::query_scalar::<_, String>(
+                    "SELECT LOWER(protocol) FROM guacamole_connection WHERE connection_id = $1",
+                )
+                .bind(conn_id)
+                .fetch_optional(&state.db)
+                .await
+                {
+                    target_protocols.push(db_proto);
+                }
+        } else if target_type == "g"
+            && let Ok(group_id) = target_id.trim().parse::<i32>()
+                && let Ok(db_protos) = sqlx::query_scalar::<_, String>(
+                    "SELECT DISTINCT LOWER(protocol) FROM guacamole_connection WHERE parent_id = $1",
+                )
+                .bind(group_id)
+                .fetch_all(&state.db)
+                .await
+                {
+                    target_protocols.extend(db_protos);
+                }
+        if let Some(disallowed) =
+            find_disallowed_protocol(&target_protocols, &policy.allowed_protocols)
+        {
+            record_audit_event(
+                state,
+                "SESSION_ACCESS_DENIED",
+                &user.username,
+                actor_ip,
+                "connection",
+                &format!("{data_source}:{target_type}:{target_id}"),
+                "Blocked tunnel handshake: protocol disabled by organization policy",
+                json!({
+                    "protocol": disallowed,
+                    "dataSource": data_source,
+                    "targetType": target_type,
+                    "targetId": target_id,
+                }),
+            )
+            .await;
+            return Err(TunnelReject {
+                status: StatusCode::FORBIDDEN,
+                guac_code: 771,
+                message: "Connection protocol is disabled by organization policy",
+            });
+        }
+    }
 
     if policy.require_access_reason {
         let token_hash = hash_token(token);
@@ -882,8 +937,8 @@ pub async fn proxy_websocket_tunnel(
                     break None;
                 }
                 _ = idle_tick.tick() => {
-                    if let Ok(pol) = state_bg.get_security_policy().await {
-                        if pol.idle_timeout_minutes > 0 {
+                    if let Ok(pol) = state_bg.get_security_policy().await
+                        && pol.idle_timeout_minutes > 0 {
                             let limit_ms = (pol.idle_timeout_minutes as u64 * 60 + 5) * 1000;
                             if tracker_bg.idle_elapsed_ms() >= limit_ms {
                                 timed_out = true;
@@ -895,7 +950,6 @@ pub async fn proxy_websocket_tunnel(
                                 break None;
                             }
                         }
-                    }
                 }
             }
         };
@@ -1128,6 +1182,14 @@ async fn check_http_tunnel_idle(state: &AppState, uuid: &str) -> Option<TunnelRe
         let guard = state.active_tunnels.read().await;
         guard.get(uuid).cloned()
     }?;
+    if tracker.is_killed() {
+        crate::cluster::unregister_active_tunnel(state, uuid).await;
+        return Some(TunnelReject {
+            status: StatusCode::BAD_REQUEST,
+            guac_code: 513,
+            message: "Session terminated by administrator",
+        });
+    }
     let pol = state.get_security_policy().await.ok()?;
     if pol.idle_timeout_minutes > 0 {
         let limit_ms = (pol.idle_timeout_minutes as u64 * 60 + 5) * 1000;
@@ -1205,7 +1267,7 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
             token.clone()
         };
         let resolved_user = match logout_tok.as_deref() {
-            Some(t) => verify_token_str(&state, t).await.ok(),
+            Some(t) => verify_token_str(&state, t, &actor_ip).await.ok(),
             None => None,
         };
 
@@ -1222,8 +1284,8 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
         if let Some(t) = logout_tok.as_deref() {
             evict_cached_token(&state, t).await;
         }
-        if resp.status().is_success() {
-            if let Some(u) = resolved_user {
+        if resp.status().is_success()
+            && let Some(u) = resolved_user {
                 record_audit_event(
                     &state,
                     "AUTH_LOGOUT",
@@ -1236,9 +1298,24 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 )
                 .await;
             }
-        }
         return stream_reqwest_response(resp);
     }
+
+    // Reject revoked, expired, or disabled-account tokens on /api/session/* immediately
+    // so requests never reach Apache Guacamole's in-memory HashTokenSessionMap.
+    if seg_refs.first() == Some(&"session")
+        && let Some(tok) = token.as_deref() {
+            match verify_token_str(&state, tok, &actor_ip).await {
+                Err(ApiError::AccountDisabled(msg)) | Err(ApiError::Unauthorized(msg)) => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "message": msg, "type": "INVALID_CREDENTIALS" })),
+                    )
+                        .into_response();
+                }
+                _ => {}
+            }
+        }
 
     // 3. Streaming file upload / download on tunnel streams
     if seg_refs.len() >= 6
@@ -1263,7 +1340,8 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
         };
 
         if resp.status().is_success() && (method == Method::POST || method == Method::GET) {
-            let username = resolve_actor_name(&state, token.as_deref(), Some(&tunnel_uuid)).await;
+            let username =
+                resolve_actor_name(&state, token.as_deref(), Some(&tunnel_uuid), &actor_ip).await;
             if method == Method::POST {
                 let should_log = {
                     let guard = state.active_tunnels.read().await;
@@ -1356,14 +1434,13 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 let status = resp.status();
                 let resp_headers = resp.headers().clone();
                 let mut resp_bytes = resp.bytes().await.unwrap_or_default();
-                if status.is_success() {
-                    if let Ok(mut val) = serde_json::from_slice::<Value>(&resp_bytes) {
+                if status.is_success()
+                    && let Ok(mut val) = serde_json::from_slice::<Value>(&resp_bytes) {
                         redact_shared_credential_secrets(&mut val);
                         if let Ok(encoded) = serde_json::to_vec(&val) {
                             resp_bytes = Bytes::from(encoded);
                         }
                     }
-                }
                 return build_buffered_response(status, &resp_headers, resp_bytes);
             }
         }
@@ -1415,7 +1492,8 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
             {
                 let tunnel_uuid = seg_refs[2];
                 let profile_id = seg_refs[5];
-                let actor = resolve_actor_name(&state, token.as_deref(), Some(tunnel_uuid)).await;
+                let actor =
+                    resolve_actor_name(&state, token.as_deref(), Some(tunnel_uuid), &actor_ip).await;
                 record_audit_event(
                     &state,
                     "SESSION_SHARE_LINK_CREATED",
@@ -1437,7 +1515,7 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
                 let ds = seg_refs[2];
                 let hist_id = seg_refs[5];
                 let log_name = seg_refs[7];
-                let actor = resolve_actor_name(&state, token.as_deref(), None).await;
+                let actor = resolve_actor_name(&state, token.as_deref(), None, &actor_ip).await;
                 record_audit_event(
                     &state,
                     "RECORDING_VIEWED",
@@ -1465,7 +1543,7 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
     }
 
     let actor_user = match token.as_deref() {
-        Some(t) => verify_token_str(&state, t).await.ok(),
+        Some(t) => verify_token_str(&state, t, &actor_ip).await.ok(),
         None => None,
     };
 
@@ -1499,6 +1577,23 @@ pub async fn proxy_guac_api(State(state): State<AppState>, req: Request) -> Resp
     stream_reqwest_response(resp)
 }
 
+fn too_many_requests_response(retry_after_secs: u64) -> Response {
+    let secs = retry_after_secs.max(1);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "message": format!("Too many authentication attempts. Please wait {secs} seconds and try again."),
+            "type": "TOO_MANY_REQUESTS",
+            "retryAfterSeconds": secs,
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+        resp.headers_mut().insert(axum::http::header::RETRY_AFTER, val);
+    }
+    resp
+}
+
 async fn handle_tokens_post(
     state: &AppState,
     upstream_url: &str,
@@ -1519,6 +1614,7 @@ async fn handle_tokens_post(
     let mut has_token = false;
     let mut attempted_username: Option<String> = None;
     let mut attempted_password: Option<String> = None;
+    let mut submitted_token: Option<String> = None;
 
     for (k, v) in form_urlencoded::parse(&bytes) {
         match k.as_ref() {
@@ -1535,18 +1631,102 @@ async fn handle_tokens_post(
                 }
             }
             "key" => has_key = true,
-            "token" => has_token = true,
+            "token" => {
+                has_token = true;
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    submitted_token = Some(trimmed.to_string());
+                }
+            }
             _ => {}
         }
     }
 
+    let is_pure_revalidate = has_token && !has_username && !has_key;
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip };
+
+    if is_pure_revalidate {
+        let reval_limit = state.config.auth_rate_limit_per_min.saturating_mul(6).max(120);
+        if let Err(retry_after) = state.rate_limiter.check_rate(
+            &format!("reval:{rate_ip}"),
+            reval_limit,
+            Duration::from_secs(60),
+        ) {
+            return too_many_requests_response(retry_after);
+        }
+        if let Some(tok) = submitted_token.as_deref()
+            && state.is_token_revoked(&hash_token(tok)).await {
+                let revoke_url = format!("{upstream_url}/{tok}");
+                let http = state.http.clone();
+                tokio::spawn(async move {
+                    let _ = http.delete(&revoke_url).send().await;
+                });
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "message": "This user account has been disabled or signed out.",
+                        "type": "INVALID_CREDENTIALS"
+                    })),
+                )
+                    .into_response();
+            }
+    } else {
+        if let Err(retry_after) = state.rate_limiter.check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        ) {
+            let audit_key = format!("auth_rate:{rate_ip}");
+            if state.rate_limiter.should_audit_rate_limit(&audit_key) {
+                record_audit_event(
+                    state,
+                    "AUTH_RATE_LIMITED",
+                    attempted_username.as_deref().unwrap_or("unknown"),
+                    actor_ip,
+                    "auth",
+                    rate_ip,
+                    "Rate-limited authentication attempts",
+                    json!({ "retryAfterSeconds": retry_after, "scope": "ip_rate" }),
+                )
+                .await;
+            }
+            return too_many_requests_response(retry_after);
+        }
+
+        if let Err(retry_after) = state
+            .rate_limiter
+            .check_auth_lockout(rate_ip, attempted_username.as_deref())
+        {
+            let target_user = attempted_username.as_deref().unwrap_or("unknown");
+            let audit_key = format!("auth_lock:{rate_ip}:{}", target_user.to_ascii_lowercase());
+            if state.rate_limiter.should_audit_rate_limit(&audit_key) {
+                record_audit_event(
+                    state,
+                    "AUTH_RATE_LIMITED",
+                    target_user,
+                    actor_ip,
+                    "auth",
+                    target_user,
+                    "Temporarily locked out after repeated failed logins",
+                    json!({ "retryAfterSeconds": retry_after, "scope": "lockout" }),
+                )
+                .await;
+            }
+            return too_many_requests_response(retry_after);
+        }
+    }
+
     // Attempt real UI-managed LDAP authentication before falling back to local Guacamole auth.
-    if has_username && !has_key && !has_token {
-        if let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref()) {
-            if let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
+    if has_username && !has_key && !has_token
+        && let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref())
+            && let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
                 match ldap_result {
-                    Ok(auth_json) => return (StatusCode::OK, Json(auth_json)).into_response(),
+                    Ok(auth_json) => {
+                        state.rate_limiter.clear_auth_failures(rate_ip, u);
+                        return (StatusCode::OK, Json(auth_json)).into_response();
+                    }
                     Err(msg) => {
+                        state.rate_limiter.record_auth_failure(rate_ip, Some(u));
                         record_audit_event(
                             state,
                             "AUTH_LOGIN_FAILED",
@@ -1566,8 +1746,6 @@ async fn handle_tokens_post(
                     }
                 }
             }
-        }
-    }
 
     let mut builder = state.proxy_http.post(upstream_url).body(bytes);
     builder = forward_request_headers(builder, headers, actor_ip, true);
@@ -1586,8 +1764,65 @@ async fn handle_tokens_post(
     let resp_headers = resp.headers().clone();
     let resp_bytes = resp.bytes().await.unwrap_or_default();
 
-    let is_pure_revalidate = has_token && !has_username && !has_key;
-    if !is_pure_revalidate {
+    if is_pure_revalidate {
+        if status.is_success() {
+            let parsed_json: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
+            let res_username = parsed_json
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let ds = parsed_json
+                .get("dataSource")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !res_username.is_empty() {
+                let blocked = if ds == state.config.connection_data_source {
+                    is_user_disabled_or_deleted_in_db(&state.db, res_username).await
+                } else {
+                    is_user_disabled_in_db(&state.db, res_username).await
+                };
+                if matches!(blocked, Ok(true)) {
+                    if let Some(tok) = parsed_json
+                        .get("authToken")
+                        .and_then(Value::as_str)
+                        .or(submitted_token.as_deref())
+                    {
+                        let revoke_url = format!("{upstream_url}/{tok}");
+                        let _ = state.http.delete(&revoke_url).send().await;
+                        evict_cached_token(state, tok).await;
+                    }
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({
+                            "message": "This user account has been disabled.",
+                            "type": "INVALID_CREDENTIALS"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        } else if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
+            if let Some(tok) = submitted_token.as_deref() {
+                state
+                    .mark_token_revoked(hash_token(tok), Duration::from_secs(60))
+                    .await;
+                let revoke_url = format!("{upstream_url}/{tok}");
+                let http = state.http.clone();
+                tokio::spawn(async move {
+                    let _ = http.delete(&revoke_url).send().await;
+                });
+            }
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "message": "Invalid or expired authentication token.",
+                    "type": "INVALID_CREDENTIALS"
+                })),
+            )
+                .into_response();
+        }
+    } else {
         let parsed_json: Value = serde_json::from_slice(&resp_bytes).unwrap_or(Value::Null);
         if status.is_success() {
             let res_username = parsed_json
@@ -1617,16 +1852,20 @@ async fn handle_tokens_post(
                 )
                 .await;
             } else {
+                state.rate_limiter.clear_auth_failures(rate_ip, res_username);
+                if let Some(u) = attempted_username.as_deref() {
+                    state.rate_limiter.clear_auth_failures(rate_ip, u);
+                }
                 // Enforce "SSO required for non-admins" policy when enabled in Admin UI.
                 let enforce_sso = state
                     .get_security_policy()
                     .await
                     .map(|p| p.enforce_sso_for_non_admins)
                     .unwrap_or(false);
-                if enforce_sso {
-                    if let Some(issued_token) = parsed_json.get("authToken").and_then(Value::as_str) {
-                        if let Ok(verified) = verify_token_str(state, issued_token).await {
-                            if !verified.is_admin {
+                if enforce_sso
+                    && let Some(issued_token) = parsed_json.get("authToken").and_then(Value::as_str)
+                        && let Ok(verified) = verify_token_str(state, issued_token, actor_ip).await
+                            && !verified.is_admin {
                                 let revoke_url = format!("{upstream_url}/{issued_token}");
                                 let _ = state.http.delete(&revoke_url).send().await;
                                 evict_cached_token(state, issued_token).await;
@@ -1650,9 +1889,6 @@ async fn handle_tokens_post(
                                 )
                                     .into_response();
                             }
-                        }
-                    }
-                }
                 record_audit_event(
                     state,
                     "AUTH_LOGIN_SUCCESS",
@@ -1671,6 +1907,9 @@ async fn handle_tokens_post(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if err_type != "INSUFFICIENT_CREDENTIALS" {
+                state
+                    .rate_limiter
+                    .record_auth_failure(rate_ip, attempted_username.as_deref());
                 let actor = attempted_username.unwrap_or_else(|| {
                     if has_key {
                         "anonymous-share".into()
@@ -1753,7 +1992,7 @@ async fn handle_connection_mutation(
             )
                 .into_response();
         }
-        match inject_shared_credentials_on_patch_array(state, &mut json_val, token).await {
+        match inject_shared_credentials_on_patch_array(state, &mut json_val, token, actor_ip).await {
             Ok(actions) => patch_binding_actions = actions,
             Err((code, msg)) => {
                 return (
@@ -1772,7 +2011,7 @@ async fn handle_connection_mutation(
             )
                 .into_response();
         }
-        match inject_shared_credential_on_connection_json(state, &mut json_val, token).await {
+        match inject_shared_credential_on_connection_json(state, &mut json_val, token, actor_ip).await {
             Ok(cred_opt) => single_cred_binding = cred_opt,
             Err((code, msg)) => {
                 return (
@@ -1821,15 +2060,15 @@ async fn handle_connection_mutation(
     let resp_bytes = resp.bytes().await.unwrap_or_default();
 
     if status.is_success() {
-        let actor = resolve_actor_name(state, token, None).await;
+        let actor = resolve_actor_name(state, token, None, actor_ip).await;
         let ds = seg_refs.get(2).copied().unwrap_or("");
 
         // Persist or clear Shared Account bindings once Guacamole accepts the connection mutation.
         match (method, seg_refs.len()) {
             (&Method::POST, 4) => {
-                if let Some(cred) = &single_cred_binding {
-                    if let Ok(resp_json) = serde_json::from_slice::<Value>(&resp_bytes) {
-                        if let Some(created_id) =
+                if let Some(cred) = &single_cred_binding
+                    && let Ok(resp_json) = serde_json::from_slice::<Value>(&resp_bytes)
+                        && let Some(created_id) =
                             resp_json.get("identifier").and_then(Value::as_str)
                         {
                             upsert_connection_credential_binding(
@@ -1837,8 +2076,6 @@ async fn handle_connection_mutation(
                             )
                             .await;
                         }
-                    }
-                }
             }
             (&Method::PUT, 5) => {
                 let conn_id = seg_refs[4];
@@ -1972,6 +2209,7 @@ fn take_credential_sentinel(conn_val: &mut Value) -> Option<String> {
 async fn require_credential_manager_caller(
     state: &AppState,
     token: Option<&str>,
+    actor_ip: &str,
 ) -> Result<AuthenticatedUser, (StatusCode, String)> {
     let Some(tok) = token.filter(|t| !t.trim().is_empty()) else {
         return Err((
@@ -1979,7 +2217,7 @@ async fn require_credential_manager_caller(
             "Missing authentication token for shared account resolution.".into(),
         ));
     };
-    let user = verify_token_str(state, tok).await.map_err(|_| {
+    let user = verify_token_str(state, tok, actor_ip).await.map_err(|_| {
         (
             StatusCode::UNAUTHORIZED,
             "Invalid or expired authentication token.".into(),
@@ -2004,6 +2242,7 @@ async fn inject_shared_credential_on_connection_json(
     state: &AppState,
     conn_val: &mut Value,
     token: Option<&str>,
+    actor_ip: &str,
 ) -> Result<Option<ResolvedSharedCredential>, (StatusCode, String)> {
     let Some(cred_id) = take_credential_sentinel(conn_val) else {
         return Ok(None);
@@ -2012,7 +2251,7 @@ async fn inject_shared_credential_on_connection_json(
         return Ok(None);
     }
 
-    let caller = require_credential_manager_caller(state, token).await?;
+    let caller = require_credential_manager_caller(state, token, actor_ip).await?;
     let cred = resolve_shared_credential_for_user(state, &cred_id, &caller)
         .await
         .map_err(|e| match e {
@@ -2046,6 +2285,7 @@ async fn inject_shared_credentials_on_patch_array(
     state: &AppState,
     patch_val: &mut Value,
     token: Option<&str>,
+    actor_ip: &str,
 ) -> Result<Vec<PatchCredentialAction>, (StatusCode, String)> {
     let Some(arr) = patch_val.as_array_mut() else {
         return Ok(Vec::new());
@@ -2080,13 +2320,13 @@ async fn inject_shared_credentials_on_patch_array(
             continue;
         }
 
-        if matches!(op.as_str(), "add" | "replace") {
-            if let Some(conn_val) = op_obj.get_mut("value") {
-                if let Some(cred_id) = take_credential_sentinel(conn_val) {
-                    if !cred_id.is_empty() {
+        if matches!(op.as_str(), "add" | "replace")
+            && let Some(conn_val) = op_obj.get_mut("value") {
+                if let Some(cred_id) = take_credential_sentinel(conn_val)
+                    && !cred_id.is_empty() {
                         if verified_caller.is_none() {
                             verified_caller =
-                                Some(require_credential_manager_caller(state, token).await?);
+                                Some(require_credential_manager_caller(state, token, actor_ip).await?);
                         }
                         let caller = verified_caller.as_ref().unwrap();
                         let cred = if let Some(cached) = cred_cache.get(&cred_id) {
@@ -2128,15 +2368,12 @@ async fn inject_shared_credentials_on_patch_array(
                         });
                         continue;
                     }
-                }
-                if op == "replace" {
-                    if let Some(id) = path_id {
+                if op == "replace"
+                    && let Some(id) = path_id {
                         actions.push(PatchCredentialAction::Unbind { path_id: id });
                         continue;
                     }
-                }
             }
-        }
 
         actions.push(PatchCredentialAction::NoChange);
     }
@@ -2186,11 +2423,10 @@ fn validate_allowed_protocols_on_patch_array(
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get("value") {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get("value") {
                 validate_allowed_protocol_on_connection_json(v, allowed_protocols)?;
             }
-        }
     }
     Ok(())
 }
@@ -2241,13 +2477,11 @@ fn sanitize_rdp_sftp_on_patch_array(val: &mut Value) {
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get_mut("value") {
-                if v.is_object() {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get_mut("value")
+                && v.is_object() {
                     sanitize_rdp_sftp_on_connection_json(v);
                 }
-            }
-        }
     }
 }
 
@@ -2282,13 +2516,11 @@ fn enforce_recording_on_patch_array(val: &mut Value) {
             continue;
         };
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
-        if matches!(op, "add" | "replace") {
-            if let Some(v) = op_obj.get_mut("value") {
-                if v.is_object() {
+        if matches!(op, "add" | "replace")
+            && let Some(v) = op_obj.get_mut("value")
+                && v.is_object() {
                     enforce_recording_on_connection_json(v);
                 }
-            }
-        }
     }
 }
 
@@ -2421,6 +2653,25 @@ async fn audit_data_mutation(
             .await;
         }
         (&Method::PUT, "users", 5) => {
+            let disabled_flag = body_json
+                .get("disabled")
+                .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
+                .unwrap_or(false)
+                || body_json
+                    .get("attributes")
+                    .and_then(|a| a.get("disabled"))
+                    .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
+                    .unwrap_or(false);
+            if disabled_flag {
+                terminate_all_user_sessions(
+                    state,
+                    seg_refs[4],
+                    actor,
+                    actor_ip,
+                    "User disabled by administrator",
+                )
+                .await;
+            }
             record_audit_event(
                 state,
                 "USER_UPDATED",
@@ -2434,6 +2685,14 @@ async fn audit_data_mutation(
             .await;
         }
         (&Method::DELETE, "users", 5) => {
+            terminate_all_user_sessions(
+                state,
+                seg_refs[4],
+                actor,
+                actor_ip,
+                "User deleted by administrator",
+            )
+            .await;
             record_audit_event(
                 state,
                 "USER_DELETED",
@@ -2540,14 +2799,13 @@ async fn audit_data_mutation(
             let mut killed_ids = Vec::new();
             if let Some(arr) = body_json.as_array() {
                 for item in arr {
-                    if item.get("op").and_then(Value::as_str) == Some("remove") {
-                        if let Some(p) = item.get("path").and_then(Value::as_str) {
+                    if item.get("op").and_then(Value::as_str) == Some("remove")
+                        && let Some(p) = item.get("path").and_then(Value::as_str) {
                             let id = p.trim_start_matches('/');
                             if !id.is_empty() {
                                 killed_ids.push(id.to_string());
                             }
                         }
-                    }
                 }
             }
             for sid in killed_ids {
@@ -2572,6 +2830,7 @@ async fn resolve_actor_name(
     state: &AppState,
     token: Option<&str>,
     tunnel_uuid: Option<&str>,
+    actor_ip: &str,
 ) -> String {
     if let Some(uuid) = tunnel_uuid {
         let guard = state.active_tunnels.read().await;
@@ -2579,11 +2838,10 @@ async fn resolve_actor_name(
             return t.username.clone();
         }
     }
-    if let Some(t) = token {
-        if let Ok(u) = verify_token_str(state, t).await {
+    if let Some(t) = token
+        && let Ok(u) = verify_token_str(state, t, actor_ip).await {
             return u.username;
         }
-    }
     "unknown".to_string()
 }
 
@@ -2611,8 +2869,8 @@ fn decode_uri_component(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
                 (bytes[i + 1] as char).to_digit(16),
                 (bytes[i + 2] as char).to_digit(16),
             ) {
@@ -2620,7 +2878,6 @@ fn decode_uri_component(input: &str) -> String {
                 i += 3;
                 continue;
             }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -2737,7 +2994,7 @@ fn stream_reqwest_response(resp: reqwest::Response) -> Response {
     let resp_headers = resp.headers().clone();
     let stream = resp
         .bytes_stream()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+        .map_err(std::io::Error::other);
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     copy_response_headers(&resp_headers, response.headers_mut());

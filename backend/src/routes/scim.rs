@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AdminUser, extract_client_ip, hash_token},
-    cluster::broadcast_policy_invalidate,
+    cluster::{broadcast_policy_invalidate, terminate_all_user_sessions},
     error::{ApiError, ApiResult},
     routes::{
         audit::record_audit_event,
@@ -307,11 +307,67 @@ fn scim_error(status: StatusCode, detail: impl Into<String>) -> Response {
     )
 }
 
+fn scim_rate_limited(retry_after_secs: u64) -> Response {
+    let mut resp = scim_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        format!("Too many SCIM requests. Retry after {retry_after_secs} seconds."),
+    );
+    if let Ok(val) = axum::http::HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
 async fn authenticate_scim_bearer(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, String), Response> {
     let actor_ip = extract_client_ip(headers);
+    let rate_ip = if actor_ip.is_empty() {
+        "unknown"
+    } else {
+        actor_ip.as_str()
+    };
+
+    if let Err(retry_after) = state.rate_limiter.check_rate(
+        &format!("scim:{rate_ip}"),
+        state.config.scim_rate_limit_per_min,
+        std::time::Duration::from_secs(60),
+    ) {
+        let audit_key = format!("scim_rate:{rate_ip}");
+        if state.rate_limiter.should_audit_rate_limit(&audit_key) {
+            record_audit_event(
+                state,
+                "SCIM_RATE_LIMITED",
+                "scim",
+                &actor_ip,
+                "scim",
+                rate_ip,
+                "Rate-limited SCIM 2.0 endpoint requests",
+                json!({ "retryAfterSeconds": retry_after }),
+            )
+            .await;
+        }
+        return Err(scim_rate_limited(retry_after));
+    }
+    if let Err(retry_after) = state.rate_limiter.check_scim_failure_lockout(rate_ip) {
+        let audit_key = format!("scim_lock:{rate_ip}");
+        if state.rate_limiter.should_audit_rate_limit(&audit_key) {
+            record_audit_event(
+                state,
+                "SCIM_RATE_LIMITED",
+                "scim",
+                &actor_ip,
+                "scim",
+                rate_ip,
+                "Locked out SCIM 2.0 client after repeated invalid bearer tokens",
+                json!({ "retryAfterSeconds": retry_after }),
+            )
+            .await;
+        }
+        return Err(scim_rate_limited(retry_after));
+    }
+
     let auth_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -324,6 +380,7 @@ async fn authenticate_scim_bearer(
         .filter(|s| !s.is_empty());
 
     let Some(raw_token) = raw_token else {
+        state.rate_limiter.record_scim_auth_failure(rate_ip);
         return Err(scim_error(
             StatusCode::UNAUTHORIZED,
             "Missing or invalid Bearer token.",
@@ -350,11 +407,17 @@ async fn authenticate_scim_bearer(
     .map_err(|_| scim_error(StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
     match updated {
-        Some((_id, name)) => Ok((format!("scim:{name}"), actor_ip)),
-        None => Err(scim_error(
-            StatusCode::UNAUTHORIZED,
-            "SCIM bearer token is invalid, disabled, or expired.",
-        )),
+        Some((_id, name)) => {
+            state.rate_limiter.clear_scim_auth_failures(rate_ip);
+            Ok((format!("scim:{name}"), actor_ip))
+        }
+        None => {
+            state.rate_limiter.record_scim_auth_failure(rate_ip);
+            Err(scim_error(
+                StatusCode::UNAUTHORIZED,
+                "SCIM bearer token is invalid, disabled, or expired.",
+            ))
+        }
     }
 }
 
@@ -1144,6 +1207,16 @@ async fn apply_scim_user_update(
         state.invalidate_policy_cache().await;
         broadcast_policy_invalidate(state).await;
     }
+    if disabled {
+        terminate_all_user_sessions(
+            state,
+            username,
+            actor,
+            actor_ip,
+            "User disabled via SCIM 2.0",
+        )
+        .await;
+    }
 
     let event_type = if disabled && active_changed {
         "SCIM_USER_DEPROVISIONED"
@@ -1199,6 +1272,14 @@ pub async fn delete_user(
 
     state.invalidate_policy_cache().await;
     broadcast_policy_invalidate(&state).await;
+    terminate_all_user_sessions(
+        &state,
+        &username,
+        &actor,
+        &actor_ip,
+        "User deleted via SCIM 2.0",
+    )
+    .await;
 
     record_audit_event(
         &state,
@@ -1351,19 +1432,16 @@ fn extract_member_ids_from_value(val: &Value) -> Vec<i32> {
     let mut ids = Vec::new();
     if let Some(arr) = val.as_array() {
         for item in arr {
-            if let Some(id_str) = item.get("value").and_then(Value::as_str).or_else(|| item.as_str()) {
-                if let Ok(id) = id_str.trim().parse::<i32>() {
-                    if !ids.contains(&id) {
+            if let Some(id_str) = item.get("value").and_then(Value::as_str).or_else(|| item.as_str())
+                && let Ok(id) = id_str.trim().parse::<i32>()
+                    && !ids.contains(&id) {
                         ids.push(id);
                     }
-                }
-            }
         }
-    } else if let Some(id_str) = val.get("value").and_then(Value::as_str).or_else(|| val.as_str()) {
-        if let Ok(id) = id_str.trim().parse::<i32>() {
+    } else if let Some(id_str) = val.get("value").and_then(Value::as_str).or_else(|| val.as_str())
+        && let Ok(id) = id_str.trim().parse::<i32>() {
             ids.push(id);
         }
-    }
     ids
 }
 
@@ -1640,8 +1718,8 @@ pub async fn patch_group(
                 for mid in extract_member_ids_from_value(val) {
                     let _ = upsert_guac_membership(&mut tx, existing.user_group_id, mid).await;
                 }
-            } else if path.is_empty() {
-                if let Some(obj) = val.as_object() {
+            } else if path.is_empty()
+                && let Some(obj) = val.as_object() {
                     if let Some(s) = obj.get("displayName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 128) {
                         display_name = s.to_string();
                     }
@@ -1662,7 +1740,6 @@ pub async fn patch_group(
                         }
                     }
                 }
-            }
         }
     }
 

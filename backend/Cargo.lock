@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "guacamole-custom-api"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -730,6 +730,8 @@ dependencies = [
  "reqwest",
  "ring 0.17.14",
  "roxmltree",
+ "rustls 0.23.48",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha1",
@@ -737,12 +739,14 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls 0.26.6",
  "tokio-util",
  "tower-http",
  "tracing",
  "tracing-subscriber",
  "url",
  "uuid",
+ "webpki-roots 1.0.12",
  "x509-parser",
 ]
 

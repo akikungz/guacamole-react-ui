@@ -58,3 +58,50 @@ spec:
       ports:
         - protocol: TCP
           port: 4822
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-ui-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: ui
+  policyTypes:
+    - Egress
+  egress:
+    # UI Nginx may only forward traffic to custom-api and resolve cluster DNS.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: custom-api
+      ports:
+        - protocol: TCP
+          port: 3001
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: block-cloud-metadata-egress
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - ui
+  policyTypes:
+    - Egress
+  egress:
+    # Allow normal egress (targets, IdPs, SIEM, K8s API, backups) while blocking
+    # cloud instance metadata / link-local ranges (169.254.0.0/16).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16

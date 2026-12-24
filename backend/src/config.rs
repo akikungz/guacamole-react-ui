@@ -13,6 +13,14 @@ pub struct Config {
     pub guacamole_url: String,
     /// How long verified Guacamole tokens stay cached in memory.
     pub auth_cache_ttl_secs: u64,
+    /// Per-IP rate limit (requests per minute) for authentication endpoints.
+    pub auth_rate_limit_per_min: u32,
+    /// Consecutive failed auth attempts per (IP, username) before temporary lockout.
+    pub auth_lockout_threshold: u32,
+    /// Lockout duration in seconds once the auth failure threshold is reached.
+    pub auth_lockout_secs: u64,
+    /// Per-IP rate limit (requests per minute) for SCIM 2.0 endpoints.
+    pub scim_rate_limit_per_min: u32,
     /// Optional comma-separated CORS allowed origins (empty = same-origin / no permissive CORS).
     pub cors_origin: Option<String>,
     /// Optional SIEM HTTP webhook endpoint receiving signed audit event JSON payloads.
@@ -23,8 +31,16 @@ pub struct Config {
     pub audit_retention_days: u32,
     /// 256-bit key used to encrypt Shared Account secrets at rest with AES-256-GCM.
     pub vault_key: [u8; 32],
+    /// Optional previous 256-bit key accepted for fallback decryption during zero-downtime rotation.
+    pub vault_key_previous: Option<[u8; 32]>,
     /// Whether `CREDENTIAL_VAULT_KEY` was explicitly provided rather than derived from `DATABASE_URL`.
     pub vault_key_explicit: bool,
+    /// Optional canonical external URL (e.g. `https://bastion.corp.local`) for OIDC/SAML callbacks.
+    pub public_base_url: Option<String>,
+    /// Allow legacy RSA-SHA1 XML signatures in SAML 2.0 responses (default: false).
+    pub allow_legacy_saml_sha1: bool,
+    /// Disable SSRF blocking on loopback/metadata/internal hostnames for outbound sinks/IdPs (default: false).
+    pub allow_unsafe_outbound_urls: bool,
     /// Primary JDBC data source name storing connections & history (default: "postgresql").
     pub connection_data_source: String,
     /// Path where session recordings are mounted read-only for Auditor playback.
@@ -111,6 +127,22 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(30);
+        let auth_rate_limit_per_min = env::var("AUTH_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let auth_lockout_threshold = env::var("AUTH_LOCKOUT_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let auth_lockout_secs = env::var("AUTH_LOCKOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let scim_rate_limit_per_min = env::var("SCIM_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
         let cors_origin = env::var("CORS_ORIGIN")
             .ok()
             .map(|s| s.trim().to_string())
@@ -142,6 +174,21 @@ impl Config {
                 false,
             ),
         };
+        let vault_key_previous = env::var("CREDENTIAL_VAULT_KEY_PREVIOUS")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|secret| derive_vault_key(&format!("guac-ui-vault-explicit-v1:{secret}")));
+        let public_base_url = env::var("PUBLIC_BASE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+        let allow_legacy_saml_sha1 = env::var("ALLOW_LEGACY_SAML_SHA1")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let allow_unsafe_outbound_urls = env::var("ALLOW_UNSAFE_OUTBOUND_URLS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
         let connection_data_source = env::var("CONNECTION_DATA_SOURCE")
             .ok()
@@ -163,12 +210,20 @@ impl Config {
             pg_options,
             guacamole_url,
             auth_cache_ttl_secs,
+            auth_rate_limit_per_min,
+            auth_lockout_threshold,
+            auth_lockout_secs,
+            scim_rate_limit_per_min,
             cors_origin,
             audit_webhook_url,
             audit_syslog_addr,
             audit_retention_days,
             vault_key,
+            vault_key_previous,
             vault_key_explicit,
+            public_base_url,
+            allow_legacy_saml_sha1,
+            allow_unsafe_outbound_urls,
             connection_data_source,
             recording_search_path,
             auditor_groups,

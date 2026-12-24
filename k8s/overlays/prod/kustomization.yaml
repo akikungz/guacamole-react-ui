@@ -28,6 +28,6 @@ patches:
 # Use a stable SemVer tag (e.g. 1.0.0) in production, or add `digest: sha256:...` for strict immutability.
 images:
   - name: ghcr.io/akikungz/guacamole-react-ui
-    newTag: 1.0.0-rc.1
+    newTag: 1.0.0
   - name: ghcr.io/akikungz/guacamole-react-ui-custom-api
-    newTag: 1.0.0-rc.1
+    newTag: 1.0.0

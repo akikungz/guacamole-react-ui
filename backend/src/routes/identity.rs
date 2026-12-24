@@ -18,10 +18,12 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AdminUser, extract_client_ip},
+    cluster::terminate_all_user_sessions,
     error::{ApiError, ApiResult},
+    netsec::{validate_outbound_hostname_static, validate_outbound_url, validate_outbound_url_static},
     routes::{
         audit::record_audit_event,
-        credentials::{decrypt_secret, encrypt_secret},
+        credentials::{decrypt_secret_with_config, encrypt_secret},
     },
     state::AppState,
 };
@@ -219,7 +221,10 @@ fn normalize_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
-fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<()> {
+fn validate_provider_request(
+    req: &UpsertIdentityProviderRequest,
+    allow_unsafe_urls: bool,
+) -> ApiResult<()> {
     let name = req.name.trim();
     if name.is_empty() || name.len() > 120 {
         return Err(ApiError::BadRequest(
@@ -228,16 +233,11 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
     }
     match req.provider_type.as_str() {
         "oidc" => {
-            if req.config.issuer_url.trim().is_empty() {
-                return Err(ApiError::BadRequest(
-                    "OIDC Issuer URL is required.".into(),
-                ));
-            }
-            let url = req.config.issuer_url.trim();
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                return Err(ApiError::BadRequest(
-                    "OIDC Issuer URL must start with http:// or https://.".into(),
-                ));
+            validate_outbound_url_static(&req.config.issuer_url, allow_unsafe_urls)
+                .map_err(|e| ApiError::BadRequest(format!("OIDC Issuer URL invalid: {e}")))?;
+            if !req.config.jwks_url.trim().is_empty() {
+                validate_outbound_url_static(&req.config.jwks_url, allow_unsafe_urls)
+                    .map_err(|e| ApiError::BadRequest(format!("OIDC JWKS URL invalid: {e}")))?;
             }
         }
         "saml" => {
@@ -245,16 +245,8 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
             let sso_url = req.config.idp_sso_url.trim();
             let cert_pem = req.config.idp_certificate_pem.trim();
             if meta_url.is_empty() {
-                if sso_url.is_empty() {
-                    return Err(ApiError::BadRequest(
-                        "SAML IdP Metadata XML URL or IdP SSO URL is required.".into(),
-                    ));
-                }
-                if !sso_url.starts_with("http://") && !sso_url.starts_with("https://") {
-                    return Err(ApiError::BadRequest(
-                        "SAML IdP SSO URL must start with http:// or https://.".into(),
-                    ));
-                }
+                validate_outbound_url_static(sso_url, allow_unsafe_urls)
+                    .map_err(|e| ApiError::BadRequest(format!("SAML IdP SSO URL invalid: {e}")))?;
                 if cert_pem.is_empty() {
                     return Err(ApiError::BadRequest(
                         "SAML IdP X.509 signing certificate is required when Metadata XML URL is not set.".into(),
@@ -262,16 +254,15 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
                 }
                 crate::routes::saml::parse_x509_certs_from_pem_or_b64(cert_pem)
                     .map_err(ApiError::BadRequest)?;
-            } else if !meta_url.starts_with("http://") && !meta_url.starts_with("https://") {
-                return Err(ApiError::BadRequest(
-                    "SAML IdP Metadata XML URL must start with http:// or https://.".into(),
-                ));
+            } else {
+                validate_outbound_url_static(meta_url, allow_unsafe_urls).map_err(|e| {
+                    ApiError::BadRequest(format!("SAML IdP Metadata XML URL invalid: {e}"))
+                })?;
             }
         }
         "ldap" => {
-            if req.config.hostname.trim().is_empty() {
-                return Err(ApiError::BadRequest("LDAP hostname is required.".into()));
-            }
+            validate_outbound_hostname_static(&req.config.hostname, allow_unsafe_urls)
+                .map_err(|e| ApiError::BadRequest(format!("LDAP hostname invalid: {e}")))?;
             if req.config.user_base_dn.trim().is_empty() {
                 return Err(ApiError::BadRequest(
                     "LDAP User Base DN is required (e.g. ou=users,dc=corp,dc=local).".into(),
@@ -357,7 +348,7 @@ pub async fn create_provider(
     AdminUser(user): AdminUser,
     Json(payload): Json<UpsertIdentityProviderRequest>,
 ) -> ApiResult<(StatusCode, Json<IdentityProviderDto>)> {
-    validate_provider_request(&payload)?;
+    validate_provider_request(&payload, state.config.allow_unsafe_outbound_urls)?;
 
     let id = format!("idp-{}", Uuid::new_v4().simple());
     let secret_plain = payload.secret.unwrap_or_default();
@@ -413,7 +404,7 @@ pub async fn update_provider(
     Path(id): Path<String>,
     Json(payload): Json<UpsertIdentityProviderRequest>,
 ) -> ApiResult<Json<IdentityProviderDto>> {
-    validate_provider_request(&payload)?;
+    validate_provider_request(&payload, state.config.allow_unsafe_outbound_urls)?;
 
     let existing: Option<ProviderRow> = sqlx::query_as(
         r#"
@@ -547,7 +538,7 @@ async fn load_provider_with_secret(
 
     let config: IdentityProviderConfig = serde_json::from_value(row.config.clone())
         .map_err(|e| ApiError::Internal(format!("Corrupted provider config: {e}")))?;
-    let secret = decrypt_secret(&state.config.vault_key, &row.secret_encrypted)?;
+    let secret = decrypt_secret_with_config(&state.config, &row.secret_encrypted)?;
     Ok((row, config, secret))
 }
 
@@ -576,10 +567,21 @@ pub async fn test_provider(
 async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<ProviderTestResponse> {
     let issuer = normalize_url(&cfg.issuer_url);
     let discovery_url = format!("{issuer}/.well-known/openid-configuration");
+    let validated_url =
+        match validate_outbound_url(&discovery_url, state.config.allow_unsafe_outbound_urls).await {
+            Ok(u) => u,
+            Err(msg) => {
+                return Ok(ProviderTestResponse {
+                    ok: false,
+                    message: msg,
+                    details: json!({}),
+                });
+            }
+        };
 
     match state
         .http
-        .get(&discovery_url)
+        .get(validated_url)
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -592,17 +594,15 @@ async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<
                 .unwrap_or(&cfg.jwks_url)
                 .to_string();
             let mut key_count = 0usize;
-            if !jwks_uri.is_empty() {
-                if let Ok(jwks_resp) = state.http.get(&jwks_uri).timeout(Duration::from_secs(10)).send().await {
-                    if let Ok(jwks_doc) = jwks_resp.json::<Value>().await {
+            if !jwks_uri.is_empty()
+                && let Ok(jwks_resp) = state.http.get(&jwks_uri).timeout(Duration::from_secs(10)).send().await
+                    && let Ok(jwks_doc) = jwks_resp.json::<Value>().await {
                         key_count = jwks_doc
                             .get("keys")
                             .and_then(Value::as_array)
                             .map(Vec::len)
                             .unwrap_or(0);
                     }
-                }
-            }
             Ok(ProviderTestResponse {
                 ok: true,
                 message: format!("OIDC discovery OK (issuer reachable, {key_count} JWKS key(s))."),
@@ -656,8 +656,8 @@ async fn test_ldap(cfg: &IdentityProviderConfig, bind_password: &str) -> ApiResu
     };
     ldap3::drive!(conn);
 
-    if !cfg.bind_dn.trim().is_empty() {
-        if let Err(err) = ldap.simple_bind(cfg.bind_dn.trim(), bind_password).await {
+    if !cfg.bind_dn.trim().is_empty()
+        && let Err(err) = ldap.simple_bind(cfg.bind_dn.trim(), bind_password).await {
             let _ = ldap.unbind().await;
             return Ok(ProviderTestResponse {
                 ok: false,
@@ -665,7 +665,6 @@ async fn test_ldap(cfg: &IdentityProviderConfig, bind_password: &str) -> ApiResu
                 details: json!({ "url": url, "bindDn": cfg.bind_dn }),
             });
         }
-    }
 
     let filter = if cfg.user_search_filter.trim().is_empty() {
         "(objectClass=person)"
@@ -790,11 +789,15 @@ pub async fn sync_provider(
     let mut users_created = 0usize;
     let mut users_updated = 0usize;
     let mut memberships_added = 0usize;
+    let mut disabled_users: Vec<String> = Vec::new();
 
     for u in &users {
         let username = u.username.trim();
         if username.is_empty() || username.len() > 128 {
             continue;
+        }
+        if u.disabled {
+            disabled_users.push(username.to_string());
         }
         let (entity_id, created) = upsert_guac_user(
             &mut tx,
@@ -870,11 +873,23 @@ pub async fn sync_provider(
 
     tx.commit().await?;
 
+    let actor_ip = extract_client_ip(&headers);
+    for uname in disabled_users {
+        terminate_all_user_sessions(
+            &state,
+            &uname,
+            &user.username,
+            &actor_ip,
+            "User disabled by directory sync",
+        )
+        .await;
+    }
+
     let _ = record_audit_event(
         &state,
         "IDENTITY_DIRECTORY_SYNCED",
         &user.username,
-        &extract_client_ip(&headers),
+        &actor_ip,
         "identity_provider",
         &row.name,
         "",
@@ -1158,8 +1173,8 @@ async fn fetch_ldap_directory(
 
     // 2. Fetch groups if group_base_dn is configured
     let mut all_groups: HashSet<String> = HashSet::new();
-    if !cfg.group_base_dn.trim().is_empty() {
-        if let Ok(group_rs) = ldap
+    if !cfg.group_base_dn.trim().is_empty()
+        && let Ok(group_rs) = ldap
             .search(
                 cfg.group_base_dn.trim(),
                 Scope::Subtree,
@@ -1167,8 +1182,7 @@ async fn fetch_ldap_directory(
                 vec![group_name_attr, member_attr, "memberUid"],
             )
             .await
-        {
-            if let Ok((entries, _)) = group_rs.success() {
+            && let Ok((entries, _)) = group_rs.success() {
                 for entry in entries.into_iter().take(MAX_LDAP_ENTRIES as usize) {
                     let se = SearchEntry::construct(entry);
                     let group_name = se
@@ -1198,8 +1212,6 @@ async fn fetch_ldap_directory(
                     }
                 }
             }
-        }
-    }
 
     let _ = ldap.unbind().await;
     let mut groups_vec: Vec<String> = all_groups.into_iter().collect();
@@ -1276,11 +1288,15 @@ async fn run_sync_for_provider(
     let mut users_created = 0usize;
     let mut users_updated = 0usize;
     let mut memberships_added = 0usize;
+    let mut disabled_users: Vec<String> = Vec::new();
 
     for u in &users {
         let username = u.username.trim();
         if username.is_empty() || username.len() > 128 {
             continue;
+        }
+        if u.disabled {
+            disabled_users.push(username.to_string());
         }
         let (entity_id, created) = upsert_guac_user(
             &mut tx,
@@ -1344,6 +1360,17 @@ async fn run_sync_for_provider(
     .await?;
 
     tx.commit().await?;
+
+    for uname in disabled_users {
+        terminate_all_user_sessions(
+            state,
+            &uname,
+            actor,
+            actor_ip,
+            "User disabled by directory sync",
+        )
+        .await;
+    }
 
     record_audit_event(
         state,
@@ -1419,7 +1446,7 @@ pub fn spawn_identity_autosync_task(state: AppState) {
                 for row in rows {
                     let cfg: IdentityProviderConfig =
                         serde_json::from_value(row.config.clone()).unwrap_or_default();
-                    let secret = decrypt_secret(&state.config.vault_key, &row.secret_encrypted)
+                    let secret = decrypt_secret_with_config(&state.config, &row.secret_encrypted)
                         .unwrap_or_default();
                     match run_sync_for_provider(&state, &row, &cfg, &secret, "system-autosync", "").await {
                         Ok(res) => tracing::info!(provider = %row.name, ok = res.ok, message = %res.message, "Identity auto-sync completed"),

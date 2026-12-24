@@ -643,7 +643,7 @@ export function purgeExpiredRecordings(retentionDays?: number): Promise<PurgeRec
 // ---- Log Forwarding / SIEM Sinks (Webhook & Syslog) -------------------------
 
 export type LogSinkType = 'webhook' | 'syslog'
-export type SyslogTransport = 'udp' | 'tcp'
+export type SyslogTransport = 'udp' | 'tcp' | 'tls'
 export type SyslogFormat = 'rfc5424' | 'json' | 'cef'
 
 export interface LogSinkConfig {

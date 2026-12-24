@@ -25,6 +25,11 @@ spec:
           ports:
             - name: http
               containerPort: 3001
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           envFrom:
             - configMapRef:
                 name: bastion-config

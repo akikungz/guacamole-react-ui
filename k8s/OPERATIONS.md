@@ -92,7 +92,16 @@ Keep `bastion-secrets.POSTGRES_PASSWORD` and `postgres-app-secret.password` sync
    ```
 4. Confirm `curl -fsS https://<bastion-host>/custom-api/health` returns `{"database":"connected",...}`.
 
-> **Critical**: Never rotate `CREDENTIAL_VAULT_KEY` in-place without first exporting/re-encrypting rows in `guac_ui_credentials` and `guac_ui_identity_providers`.
+> **Critical**: Never overwrite `CREDENTIAL_VAULT_KEY` in-place without completing the rotation workflow below.
+
+### Rotating `CREDENTIAL_VAULT_KEY` (Zero-Downtime)
+1. Back up the current key and generate a new one with `openssl rand -hex 32`.
+2. Update `bastion-secrets` so `CREDENTIAL_VAULT_KEY=<NEW_KEY>` and `CREDENTIAL_VAULT_KEY_PREVIOUS=<OLD_KEY>`, then roll out `deploy/custom-api`. (`custom-api` decrypts existing rows seamlessly using `CREDENTIAL_VAULT_KEY_PREVIOUS` while encrypting all new writes with `<NEW_KEY>`.)
+3. Re-encrypt every stored secret across `guac_ui_credentials`, `guac_ui_identity_providers`, `guac_ui_log_sinks`, and `guac_ui_oidc_tickets` inside a single database transaction:
+   ```bash
+   kubectl -n guacamole-bastion exec deploy/custom-api -- guacamole-custom-api reencrypt-vault
+   ```
+4. Once `Vault re-encryption complete` succeeds, remove `CREDENTIAL_VAULT_KEY_PREVIOUS` from `bastion-secrets` and roll out `deploy/custom-api` again.
 
 ---
 

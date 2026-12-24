@@ -21,11 +21,12 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    auth::extract_client_ip,
+    auth::{extract_client_ip, is_user_disabled_in_db},
     error::{ApiError, ApiResult},
+    netsec::validate_outbound_url,
     routes::{
         audit::record_audit_event,
-        credentials::{decrypt_secret, encrypt_secret},
+        credentials::{decrypt_secret_with_config, encrypt_secret},
         identity::{
             IdentityProviderConfig, build_ldap_url, upsert_guac_group, upsert_guac_membership,
             upsert_guac_user,
@@ -202,6 +203,11 @@ pub(crate) async fn jit_provision_user_and_groups(
     email: Option<&str>,
     groups: &[String],
 ) -> ApiResult<()> {
+    if is_user_disabled_in_db(&state.db, username).await? {
+        return Err(ApiError::Forbidden(
+            "This user account has been disabled by administrator or directory policy.".into(),
+        ));
+    }
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
     let (user_entity_id, _) = upsert_guac_user(&mut tx, username, full_name, email, false).await?;
     for g in groups {
@@ -223,6 +229,11 @@ pub async fn mint_guacamole_token_for_user(
     username: &str,
     actor_ip: &str,
 ) -> ApiResult<Value> {
+    if is_user_disabled_in_db(&state.db, username).await? {
+        return Err(ApiError::AccountDisabled(
+            "This user account has been disabled.".into(),
+        ));
+    }
     let url = format!("{}/api/tokens", state.config.guacamole_url);
     let mut req = state
         .http
@@ -299,7 +310,7 @@ pub async fn try_ldap_login(
             Ok(c) => c,
             Err(_) => continue,
         };
-        let bind_password = decrypt_secret(&state.config.vault_key, &provider.secret_encrypted)
+        let bind_password = decrypt_secret_with_config(&state.config, &provider.secret_encrypted)
             .unwrap_or_default();
 
         match ldap_authenticate_single(&cfg, &bind_password, trimmed_user, password).await {
@@ -501,8 +512,7 @@ async fn ldap_authenticate_single(
                 vec![group_name_attr],
             )
             .await
-        {
-            if let Ok((g_entries, _)) = grs.success() {
+            && let Ok((g_entries, _)) = grs.success() {
                 for ge in g_entries {
                     let gse = SearchEntry::construct(ge);
                     if let Some(g_name) = gse.attrs.get(group_name_attr).and_then(|v| v.first()) {
@@ -513,7 +523,6 @@ async fn ldap_authenticate_single(
                     }
                 }
             }
-        }
     }
     let _ = ldap.unbind().await;
 
@@ -587,10 +596,21 @@ pub async fn list_public_auth_providers(
     }))
 }
 
-fn derive_redirect_uri(headers: &HeaderMap, provider_id: &str, configured: &str) -> String {
+fn derive_redirect_uri(
+    headers: &HeaderMap,
+    provider_id: &str,
+    configured: &str,
+    public_base_url: Option<&str>,
+) -> String {
     let trimmed = configured.trim();
     if !trimmed.is_empty() {
         return trimmed.to_string();
+    }
+    if let Some(base) = public_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!(
+            "{}/custom-api/auth/oidc/{provider_id}/callback",
+            base.trim_end_matches('/')
+        );
     }
     let proto = headers
         .get("x-forwarded-proto")
@@ -610,9 +630,13 @@ fn derive_redirect_uri(headers: &HeaderMap, provider_id: &str, configured: &str)
 async fn fetch_oidc_discovery(state: &AppState, issuer_url: &str) -> ApiResult<Value> {
     let issuer = issuer_url.trim().trim_end_matches('/');
     let discovery_url = format!("{issuer}/.well-known/openid-configuration");
+    let validated_url =
+        validate_outbound_url(&discovery_url, state.config.allow_unsafe_outbound_urls)
+            .await
+            .map_err(|e| ApiError::UpstreamAuth(format!("OIDC discovery blocked: {e}")))?;
     let resp = state
         .http
-        .get(&discovery_url)
+        .get(validated_url)
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -640,6 +664,19 @@ pub async fn oidc_login_start(
     Path(id): Path<String>,
     Query(query): Query<OidcLoginQuery>,
 ) -> Redirect {
+    let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     let row: Option<EnabledProviderRow> = sqlx::query_as(
         r#"
         SELECT id, name, config, secret_encrypted
@@ -676,7 +713,12 @@ pub async fn oidc_login_start(
     let nonce = random_token_b64();
     let code_verifier = random_token_b64();
     let code_challenge = compute_pkce_s256_challenge(&code_verifier);
-    let redirect_uri = derive_redirect_uri(&headers, &row.id, &cfg.redirect_uri);
+    let redirect_uri = derive_redirect_uri(
+        &headers,
+        &row.id,
+        &cfg.redirect_uri,
+        state.config.public_base_url.as_deref(),
+    );
     let return_to = sanitize_return_to(query.from.as_deref());
     let expires_at = Utc::now() + ChronoDuration::minutes(5);
 
@@ -810,6 +852,18 @@ pub async fn oidc_callback(
     Query(query): Query<OidcCallbackQuery>,
 ) -> Redirect {
     let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if state
+        .rate_limiter
+        .check_rate(
+            &format!("auth:{rate_ip}"),
+            state.config.auth_rate_limit_per_min,
+            Duration::from_secs(60),
+        )
+        .is_err()
+    {
+        return sso_error_redirect("Too many SSO login attempts. Please wait a moment and try again.");
+    }
     if let Some(err) = query.error {
         let msg = query
             .error_description
@@ -861,7 +915,7 @@ pub async fn oidc_callback(
         Ok(c) => c,
         Err(_) => return sso_error_redirect("Invalid OIDC provider configuration."),
     };
-    let client_secret = match decrypt_secret(&state.config.vault_key, &row.secret_encrypted) {
+    let client_secret = match decrypt_secret_with_config(&state.config, &row.secret_encrypted) {
         Ok(s) => s,
         Err(_) => return sso_error_redirect("Unable to decrypt OIDC client secret."),
     };
@@ -968,21 +1022,19 @@ pub async fn oidc_callback(
     // Optional userinfo enrichment if username or groups are absent from ID token.
     if (username.is_none() || groups.is_empty())
         && discovery.get("userinfo_endpoint").and_then(Value::as_str).is_some()
-    {
-        if let (Some(userinfo_url), Some(access_token)) = (
+        && let (Some(userinfo_url), Some(access_token)) = (
             discovery.get("userinfo_endpoint").and_then(Value::as_str),
             token_json.get("access_token").and_then(Value::as_str),
-        ) {
-            if let Ok(ui_resp) = state
+        )
+            && let Ok(ui_resp) = state
                 .http
                 .get(userinfo_url)
                 .bearer_auth(access_token)
                 .timeout(Duration::from_secs(10))
                 .send()
                 .await
-            {
-                if ui_resp.status().is_success() {
-                    if let Ok(ui_claims) = ui_resp.json::<Value>().await {
+                && ui_resp.status().is_success()
+                    && let Ok(ui_claims) = ui_resp.json::<Value>().await {
                         let (u2, fn2, em2, g2) =
                             extract_oidc_claims(&ui_claims, &cfg.username_claim, &cfg.groups_claim);
                         if username.is_none() {
@@ -998,10 +1050,6 @@ pub async fn oidc_callback(
                             groups = g2;
                         }
                     }
-                }
-            }
-        }
-    }
 
     let Some(username) = username else {
         return sso_error_redirect("OIDC token did not provide a usable username claim.");
@@ -1071,6 +1119,20 @@ pub async fn oidc_exchange_ticket(
     headers: HeaderMap,
     Json(payload): Json<OidcExchangeRequest>,
 ) -> ApiResult<Json<Value>> {
+    let actor_ip = extract_client_ip(&headers);
+    let rate_ip = if actor_ip.is_empty() { "unknown" } else { actor_ip.as_str() };
+    if let Err(retry_after_secs) = state.rate_limiter.check_rate(
+        &format!("auth:{rate_ip}"),
+        state.config.auth_rate_limit_per_min,
+        Duration::from_secs(60),
+    ) {
+        return Err(ApiError::TooManyRequests {
+            message: format!(
+                "Too many SSO login attempts. Please wait {retry_after_secs} seconds and try again."
+            ),
+            retry_after_secs,
+        });
+    }
     let ticket = payload.ticket.trim();
     if ticket.is_empty() || ticket.len() > 256 {
         return Err(ApiError::BadRequest("Invalid SSO ticket.".into()));
@@ -1091,9 +1153,18 @@ pub async fn oidc_exchange_ticket(
         ApiError::Unauthorized("SSO login ticket is invalid or expired.".into())
     })?;
 
-    let raw_json = decrypt_secret(&state.config.vault_key, &encrypted)?;
+    let raw_json = decrypt_secret_with_config(&state.config, &encrypted)?;
     let auth_json: Value = serde_json::from_str(&raw_json)
         .map_err(|_| ApiError::Internal("Corrupted SSO ticket payload.".into()))?;
+    if is_user_disabled_in_db(&state.db, &username).await? {
+        if let Some(tok) = auth_json.get("authToken").and_then(Value::as_str) {
+            let revoke_url = format!("{}/api/tokens/{tok}", state.config.guacamole_url);
+            let _ = state.http.delete(&revoke_url).send().await;
+        }
+        return Err(ApiError::AccountDisabled(
+            "This user account has been disabled.".into(),
+        ));
+    }
     let ds = auth_json
         .get("dataSource")
         .and_then(Value::as_str)
@@ -1103,7 +1174,7 @@ pub async fn oidc_exchange_ticket(
         &state,
         "AUTH_LOGIN_SUCCESS",
         &username,
-        &extract_client_ip(&headers),
+        &actor_ip,
         "auth",
         ds,
         "User authenticated via SSO",

@@ -25,6 +25,11 @@ spec:
           ports:
             - name: guacd
               containerPort: 4822
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           env:
             - name: HOME
               value: /tmp
