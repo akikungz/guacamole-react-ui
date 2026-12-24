@@ -118,7 +118,7 @@ services:
 
   custom-api:
     build:
-      context: ./api-server
+      context: ./backend
       dockerfile: Dockerfile
     group_add:
       - "1001"
@@ -161,7 +161,7 @@ services:
 
   ui:
     build:
-      context: .
+      context: ./frontend
       dockerfile: Dockerfile
     environment:
       CUSTOM_API_UPSTREAM: http://custom-api:3001

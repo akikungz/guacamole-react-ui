@@ -49,7 +49,19 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
   - **History**: Searchable, sortable, paginated global connection history with **CSV export** and **Session Recording playback** (with `AUDIT PLAYBACK` watermark).
   - **Users & User Groups Management**: Full CRUD + Clone for users and user groups, schema-driven user/group attributes, group memberships, system permissions, and searchable connection/group/sharing-profile access trees.
 
-## Rust Bastion Gateway & Customization API (`api-server/`)
+## Project Structure
+
+```text
+.
+├── frontend/               # React 18 + TypeScript SPA, Vite config, Dockerfile & nginx template
+├── backend/                # Rust (Axum + SQLx) Bastion Gateway, migrations & Dockerfile
+├── docker/                 # Postgres seed/init SQL, Authentik blueprint, Wazuh configs & VNC target
+├── k8s/                    # Kustomize manifests (base/, overlays/dev/, overlays/prod/)
+├── docs/                   # Screenshots & documentation assets
+└── docker-compose*.yml     # Core stack and optional integration overlays
+```
+
+## Rust Bastion Gateway & Customization API (`backend/`)
 
 Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vault + append-only audit chain) and customizations (organization branding, connection templates, preferences, recents, favorites) run in a **Rust (Axum + SQLx + PostgreSQL)** service at `custom-api`:
 
@@ -118,6 +130,7 @@ SEED_DEMO_DATA=true docker compose --profile demo up -d --build
 Run against any existing Guacamole + Rust Bastion Gateway stack (`CUSTOM_API_URL`, e.g. `http://localhost:8080`):
 
 ```bash
+cd frontend
 npm install
 CUSTOM_API_URL=http://localhost:8080 npm run dev
 ```
@@ -157,9 +170,19 @@ kubectl apply -k k8s/overlays/dev
 
 ## Scripts
 
+Run frontend commands inside `frontend/`:
+
 ```bash
+cd frontend
 npm run dev       # Start Vite dev server proxying through custom-api
 npm run build     # Type-check (tsc -b) and build production bundle
 npm run lint      # Run ESLint
 npm run preview   # Preview production build with proxy
+```
+
+Run backend unit tests inside `backend/`:
+
+```bash
+cd backend
+cargo test        # Run Rust unit tests
 ```

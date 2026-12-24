@@ -222,7 +222,7 @@ x-casaos:
     en_us: Enterprise SSH & RDP bastion gateway with watermarking, shared accounts vault & mandatory recording
   description:
     en_us: Hardened React + TypeScript enterprise bastion for Apache Guacamole 1.6.0 enforced by a Rust security gateway with AES-256-GCM shared accounts vault, session watermarking, server-side idle timeout, access justification gate, SHA-256 tamper-evident audit logs, connection templates, and mandatory session recording.
-  icon: https://raw.githubusercontent.com/akikungz/guacamole-react-ui/main/public/favicon.svg
+  icon: https://raw.githubusercontent.com/akikungz/guacamole-react-ui/main/frontend/public/favicon.svg
   scheme: http
   index: /
   port_map: "8080"
