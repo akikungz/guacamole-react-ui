@@ -304,7 +304,7 @@ export function SettingsPage() {
               {activeTab === 'history' && (
                 <HistoryTab dataSource={dataSource} useAuditorEndpoint={!isAdmin} />
               )}
-              {activeTab === 'audit' && <AuditLogTab />}
+              {activeTab === 'audit' && <AuditLogTab isAdmin={isSystemAdmin} />}
               {activeTab === 'connections' && (
                 <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
               )}

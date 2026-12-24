@@ -16,6 +16,7 @@ http-body-util = "0.1"
 httparse = "1"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
+jsonwebtoken = "9"
 ldap3 = { version = "0.11", default-features = false, features = ["tls-rustls"] }
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

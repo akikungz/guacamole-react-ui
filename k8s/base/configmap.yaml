@@ -15,10 +15,10 @@ data:
   REMOTE_IP_VALVE_ENABLED: "true"
   RECORDING_SEARCH_PATH: /record
   CONNECTION_DATA_SOURCE: postgresql
-  AUDITOR_GROUPS: bastion-auditors,auditors
-  SOC_OPERATOR_GROUPS: bastion-soc,soc-operators
-  AUDIT_RETENTION_DAYS: "365"
-  AUDIT_WEBHOOK_URL: ""
-  AUDIT_SYSLOG_ADDR: ""
+  # Internal-only header auth for UI-managed LDAP & OIDC login via custom-api.
+  # guacamole is isolated by NetworkPolicy; gateway.rs strictly strips this header from external traffic.
+  HTTP_AUTH_ENABLED: "true"
+  HTTP_AUTH_HEADER: X-Bastion-Auth-User
+  POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
   CORS_ORIGIN: ""
   RUST_LOG: guacamole_custom_api=info,tower_http=info

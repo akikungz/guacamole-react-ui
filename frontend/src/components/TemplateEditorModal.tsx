@@ -7,12 +7,12 @@ import {
   type ConnectionTemplate,
 } from '../lib/connectionTemplates'
 import {
-  ALLOWED_PROTOCOLS,
   filterSchemaForms,
   isAllowedProtocol,
   sanitizeProtocolParams,
   stripRecordingParams,
 } from '../lib/connectionPolicy'
+import { useSecurityPolicy } from '../lib/securityPolicy'
 import { protocolLabel } from '../lib/format'
 import { AlertTriangleIcon, XIcon } from './Icons'
 import { SchemaForm } from './SchemaForm'
@@ -25,10 +25,13 @@ interface TemplateEditorModalProps {
 }
 
 export function TemplateEditorModal({ dataSource, template, onClose }: TemplateEditorModalProps) {
+  const securityPolicy = useSecurityPolicy()
   const isEdit = Boolean(template && !template.builtIn)
   const [name, setName] = useState(template?.name ?? '')
   const [description, setDescription] = useState(template?.description ?? '')
-  const [protocol, setProtocol] = useState(template?.protocol ?? 'ssh')
+  const [protocol, setProtocol] = useState(
+    template?.protocol ?? securityPolicy.allowedProtocols[0] ?? 'ssh',
+  )
   const [parameters, setParameters] = useState<Record<string, string>>(template?.parameters ?? {})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,7 +44,7 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
 
   const protocols = protocolsQuery.data ?? {}
   const protocolKeys = Object.keys(protocols)
-    .filter((p) => isAllowedProtocol(p))
+    .filter((p) => isAllowedProtocol(p, securityPolicy.allowedProtocols))
     .sort()
   const activeProto = protocols[protocol]
 
@@ -130,7 +133,7 @@ export function TemplateEditorModal({ dataSource, template, onClose }: TemplateE
                 onChange={(e) => setProtocol(e.target.value)}
                 className="field py-2 text-sm"
               >
-                {(protocolKeys.length ? protocolKeys : [...ALLOWED_PROTOCOLS]).map((p) => (
+                {(protocolKeys.length ? protocolKeys : [...securityPolicy.allowedProtocols]).map((p) => (
                   <option key={p} value={p}>
                     {protocolLabel(p)}
                   </option>

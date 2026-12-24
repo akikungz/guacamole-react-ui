@@ -12,6 +12,7 @@ import { GuacamoleApiError } from '../api/http'
 import type { Connection, ConnectionGroup, PatchOperation } from '../api/types'
 import { AppShell } from '../components/AppShell'
 import { enforceDefaultRecording, isAllowedProtocol } from '../lib/connectionPolicy'
+import { useSecurityPolicy } from '../lib/securityPolicy'
 import { AlertTriangleIcon, ArrowLeftIcon, CheckIcon, KeyIcon, UploadIcon } from '../components/Icons'
 import { ProtocolBadge } from '../components/ProtocolBadge'
 
@@ -64,7 +65,12 @@ function parseCsv(text: string): string[][] {
   return rows
 }
 
-function parseImportFile(filename: string, content: string): ImportedConnectionRow[] {
+function parseImportFile(
+  filename: string,
+  content: string,
+  allowedProtocols: readonly string[],
+): ImportedConnectionRow[] {
+  const allowedLabel = allowedProtocols.map((p) => p.toLowerCase()).join(', ')
   const lower = filename.toLowerCase()
   if (lower.endsWith('.json')) {
     const raw = JSON.parse(content) as unknown
@@ -84,8 +90,8 @@ function parseImportFile(filename: string, content: string): ImportedConnectionR
       ),
       error: !item.name || !item.protocol
         ? 'Missing required name or protocol.'
-        : !isAllowedProtocol(String(item.protocol))
-          ? `Protocol "${String(item.protocol)}" is disabled. Allowed: ssh, rdp.`
+        : !isAllowedProtocol(String(item.protocol), allowedProtocols)
+          ? `Protocol "${String(item.protocol)}" is disabled. Allowed: ${allowedLabel}.`
           : undefined,
     }))
   }
@@ -126,8 +132,8 @@ function parseImportFile(filename: string, content: string): ImportedConnectionR
       attributes,
       error: !name || !protocol
         ? 'Missing required name or protocol.'
-        : !isAllowedProtocol(protocol)
-          ? `Protocol "${protocol}" is disabled. Allowed: ssh, rdp.`
+        : !isAllowedProtocol(protocol, allowedProtocols)
+          ? `Protocol "${protocol}" is disabled. Allowed: ${allowedLabel}.`
           : undefined,
     }
   })
@@ -160,6 +166,7 @@ function indexTree(root: ConnectionGroup) {
 export function ImportConnectionsPage() {
   const { dataSource = '' } = useParams()
   const queryClient = useQueryClient()
+  const securityPolicy = useSecurityPolicy()
   const inputRef = useRef<HTMLInputElement>(null)
 
   const [filename, setFilename] = useState<string | null>(null)
@@ -194,7 +201,7 @@ export function ImportConnectionsPage() {
     setImportError(null)
     try {
       const text = await file.text()
-      setRows(parseImportFile(file.name, text))
+      setRows(parseImportFile(file.name, text, securityPolicy.allowedProtocols))
     } catch (err) {
       setRows([])
       setParseError(err instanceof Error ? err.message : 'Unable to parse file.')

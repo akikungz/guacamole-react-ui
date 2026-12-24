@@ -48,7 +48,7 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     })))
 }
 
-async fn capabilities(AuthUser(user): AuthUser) -> Json<Value> {
+async fn capabilities(State(state): State<AppState>, AuthUser(user): AuthUser) -> Json<Value> {
     Json(json!({
         "username": user.username,
         "dataSource": user.data_source,
@@ -57,7 +57,8 @@ async fn capabilities(AuthUser(user): AuthUser) -> Json<Value> {
         "isSocOperator": user.is_soc_operator,
         "canManageTemplates": user.can_manage_templates,
         "isAnonymous": user.is_anonymous,
-        "groups": user.groups
+        "groups": user.groups,
+        "vaultKeyExplicit": if user.is_admin { Some(state.config.vault_key_explicit) } else { None }
     }))
 }
 
@@ -117,11 +118,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cluster::spawn_cluster_sync_task(state.clone());
     routes::audit::spawn_audit_retention_task(state.clone());
     routes::storage::spawn_recording_retention_task(state.clone());
+    routes::identity::spawn_identity_autosync_task(state.clone());
 
     let api_routes = Router::new()
         .route("/livez", get(livez))
         .route("/health", get(health))
         .route("/me/capabilities", get(capabilities))
+        .route("/auth/providers", get(routes::sso::list_public_auth_providers))
+        .route("/auth/oidc/{id}/login", get(routes::sso::oidc_login_start))
+        .route("/auth/oidc/{id}/callback", get(routes::sso::oidc_callback))
+        .route("/auth/oidc/exchange", post(routes::sso::oidc_exchange_ticket))
+        .route(
+            "/log-sinks",
+            get(routes::log_sinks::list_log_sinks).post(routes::log_sinks::create_log_sink),
+        )
+        .route(
+            "/log-sinks/{id}",
+            axum::routing::put(routes::log_sinks::update_log_sink)
+                .delete(routes::log_sinks::delete_log_sink),
+        )
+        .route(
+            "/log-sinks/{id}/test",
+            post(routes::log_sinks::test_log_sink),
+        )
         .route(
             "/branding",
             get(routes::branding::get_branding)

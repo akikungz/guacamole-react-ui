@@ -1,12 +1,12 @@
 # Optional Authentik OIDC / SSO Integration Overlay for Guacamole Bastion.
 #
 # Mode A — Connect to an existing external Authentik instance (recommended on low-disk/RAM hosts):
-#   docker compose -f docker-compose.yml -f docker-compose.authentik.yml up -d
+#   docker compose -f docker-compose.yml -f docs/integrations/authentik/docker-compose.authentik.yml up -d
 #
 # Mode B — Run Authentik locally alongside Guacamole (requires >= 5 GB free disk & >= 4 GB RAM):
-#   docker compose -f docker-compose.yml -f docker-compose.authentik.yml --profile authentik up -d
+#   docker compose -f docker-compose.yml -f docs/integrations/authentik/docker-compose.authentik.yml --profile authentik up -d
 #
-# Apply ./docker/authentik/guacamole-bastion-blueprint.yaml in Authentik to create
+# Apply ./docs/integrations/authentik/guacamole-bastion-blueprint.yaml in Authentik to create
 # the OIDC provider, application, and RBAC groups (bastion-admins, bastion-auditors, bastion-soc).
 
 services:
@@ -75,7 +75,7 @@ services:
       - "${AUTHENTIK_HTTPS_PORT:-9443}:9443"
     volumes:
       - authentik_media:/media
-      - ./docker/authentik:/blueprints/custom:ro
+      - ./docs/integrations/authentik:/blueprints/custom:ro
     depends_on:
       authentik-postgres:
         condition: service_healthy
@@ -99,7 +99,7 @@ services:
       AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:-change_me_authentik_pg_password}
     volumes:
       - authentik_media:/media
-      - ./docker/authentik:/blueprints/custom:ro
+      - ./docs/integrations/authentik:/blueprints/custom:ro
     depends_on:
       authentik-postgres:
         condition: service_healthy

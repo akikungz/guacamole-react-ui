@@ -5,6 +5,7 @@ import clsx from 'clsx'
 import {
   CustomApiError,
   deleteSharedCredential,
+  fetchCustomApiCapabilities,
   fetchSharedCredentials,
   type SharedCredential,
   type SharedCredentialAuthType,
@@ -53,6 +54,14 @@ export function CredentialsTab({
   const credsQuery = useQuery({
     queryKey: ['shared-credentials'],
     queryFn: fetchSharedCredentials,
+  })
+
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    enabled: isSystemAdmin,
+    staleTime: 30_000,
+    retry: false,
   })
 
   const credentials = useMemo(() => credsQuery.data ?? [], [credsQuery.data])
@@ -111,6 +120,16 @@ export function CredentialsTab({
 
   return (
     <div className="space-y-4">
+      {isSystemAdmin && capsQuery.data?.vaultKeyExplicit === false && (
+        <div className="flex items-start gap-2.5 rounded-lg bg-amber-950/60 px-4 py-3 text-xs text-amber-200 ring-1 ring-inset ring-amber-500/35">
+          <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div>
+            <strong className="font-semibold">CREDENTIAL_VAULT_KEY is not explicitly configured.</strong>{' '}
+            Secrets in this vault are currently encrypted with a key derived from <code className="font-mono">DATABASE_URL</code>. Set a dedicated <code className="font-mono">CREDENTIAL_VAULT_KEY</code> before rotating <code className="font-mono">POSTGRES_PASSWORD</code> so stored passwords and keys remain decryptable.
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <search className="flex flex-1 items-center gap-3 max-w-xl">
           <div className="relative flex-1">

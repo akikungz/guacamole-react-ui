@@ -1,4 +1,5 @@
 import type { SchemaForm as SchemaFormDef } from '../api/types'
+import { getSecurityPolicy } from './securityPolicy'
 
 /**
  * Standard Guacamole 1.5+ recording tokens.
@@ -42,11 +43,60 @@ export const HIDDEN_SCHEMA_SECTIONS = new Set([
   'behavior',
 ])
 
-/** Protocols permitted by organization Bastion policy (Telnet, VNC, and Kubernetes disabled). */
+/** All protocols supported by Guacamole and toggleable from Admin UI (Settings → Security). */
+export const ALL_SUPPORTED_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'telnet', 'kubernetes'] as const
+export type SupportedProtocol = (typeof ALL_SUPPORTED_PROTOCOLS)[number]
+
+/** Metadata for Admin UI protocol toggles and connection defaults. */
+export const PROTOCOL_CATALOG: ReadonlyArray<{
+  id: SupportedProtocol
+  label: string
+  defaultPort: string
+  description: string
+  warning?: string
+}> = [
+  {
+    id: 'ssh',
+    label: 'SSH',
+    defaultPort: '22',
+    description: 'Encrypted Linux/Unix shell & SFTP file transfer.',
+  },
+  {
+    id: 'rdp',
+    label: 'RDP',
+    defaultPort: '3389',
+    description: 'Windows Remote Desktop with clipboard & drive redirection.',
+  },
+  {
+    id: 'vnc',
+    label: 'VNC',
+    defaultPort: '5900',
+    description: 'Remote framebuffer desktop (Linux GUI, macOS, KVM consoles).',
+  },
+  {
+    id: 'telnet',
+    label: 'Telnet',
+    defaultPort: '23',
+    description: 'Legacy serial/network device terminal.',
+    warning: 'Unencrypted cleartext protocol — use only on isolated management networks.',
+  },
+  {
+    id: 'kubernetes',
+    label: 'Kubernetes',
+    defaultPort: '6443',
+    description: 'Interactive pod exec terminal via Kubernetes API server.',
+  },
+]
+
 export const ALLOWED_PROTOCOLS = ['ssh', 'rdp'] as const
 
-export function isAllowedProtocol(protocol: string): boolean {
-  return (ALLOWED_PROTOCOLS as readonly string[]).includes(protocol.trim().toLowerCase())
+export function isAllowedProtocol(
+  protocol: string,
+  allowedList?: readonly string[],
+): boolean {
+  const target = protocol.trim().toLowerCase()
+  const effective = allowedList ?? getSecurityPolicy().allowedProtocols
+  return effective.some((p) => p.trim().toLowerCase() === target)
 }
 
 /** Smart enterprise defaults applied when initializing a new connection per protocol. */
@@ -64,6 +114,16 @@ export const PROTOCOL_DEFAULT_PARAMS: Record<string, Record<string, string>> = {
     'create-drive-path': 'true',
     'drive-name': 'Guacamole Drive',
     'drive-path': '/tmp/guac-drive/${GUAC_USERNAME}',
+  },
+  vnc: {
+    port: '5900',
+  },
+  telnet: {
+    port: '23',
+  },
+  kubernetes: {
+    port: '6443',
+    'use-ssl': 'true',
   },
 }
 
@@ -97,6 +157,34 @@ export const ESSENTIAL_FIELD_KEYS: Record<string, Set<string>> = {
     'read-only',
     'disable-copy',
     'disable-paste',
+  ]),
+  vnc: new Set([
+    'hostname',
+    'port',
+    'username',
+    'password',
+    'read-only',
+    'disable-copy',
+    'disable-paste',
+  ]),
+  telnet: new Set([
+    'hostname',
+    'port',
+    'username',
+    'password',
+    'read-only',
+    'disable-copy',
+    'disable-paste',
+  ]),
+  kubernetes: new Set([
+    'hostname',
+    'port',
+    'namespace',
+    'pod',
+    'container',
+    'use-ssl',
+    'ignore-cert',
+    'read-only',
   ]),
 }
 

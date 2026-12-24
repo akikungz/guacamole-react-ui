@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { fetchAuthProviders, oidcLoginUrl } from '../api/customApi'
 import { GuacamoleApiError } from '../api/http'
 import type { ExpectedField } from '../api/types'
 import { useAuth } from '../auth/useAuth'
@@ -39,7 +41,7 @@ function inputTypeFor(field: ExpectedField): string {
 }
 
 export function LoginPage() {
-  const { login, signOutReason } = useAuth()
+  const { login, completeSsoLogin, signOutReason } = useAuth()
   const branding = useBranding()
   const navigate = useNavigate()
   const location = useLocation()
@@ -52,11 +54,55 @@ export function LoginPage() {
   const [hint, setHint] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
+  const providersQuery = useQuery({
+    queryKey: ['public-auth-providers'],
+    queryFn: fetchAuthProviders,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const authProviders = providersQuery.data
+
   useEffect(() => {
     document.title = `Sign in · ${branding.appName || 'Guacamole'}`
   }, [branding.appName])
 
   const destination = (location.state as { from?: string } | null)?.from || '/'
+
+  // Handle OIDC SSO callback handoff (?sso_ticket=... or ?sso_error=...) and scrub URL.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const ticket = params.get('sso_ticket')
+    const ssoError = params.get('sso_error')
+    const fromParam = params.get('from')
+    if (!ticket && !ssoError) return
+
+    const url = new URL(window.location.href)
+    url.searchParams.delete('sso_ticket')
+    url.searchParams.delete('sso_error')
+    url.searchParams.delete('from')
+    const cleaned = url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash
+    window.history.replaceState(null, '', cleaned || '/login')
+
+    if (ssoError) {
+      setError(ssoError)
+      return
+    }
+    if (ticket) {
+      setSubmitting(true)
+      setError(null)
+      setHint('Completing Single Sign-On…')
+      completeSsoLogin(ticket)
+        .then(() => {
+          const target = fromParam && fromParam.startsWith('/') && !fromParam.startsWith('//') ? fromParam : '/'
+          navigate(target, { replace: true })
+        })
+        .catch((err) => {
+          setHint(null)
+          setError(err instanceof Error ? err.message : 'Unable to complete SSO sign-in.')
+        })
+        .finally(() => setSubmitting(false))
+    }
+  }, [completeSsoLogin, navigate])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -248,6 +294,17 @@ export function LoginPage() {
 
             {formFields.length > 0 && (
               <form onSubmit={handleSubmit} className="space-y-4">
+                {authProviders?.hasLdap && !isMfaStep && (
+                  <div className="inline-flex items-center gap-1.5 rounded-md bg-sky-500/10 px-2 py-1 text-[0.6875rem] font-medium text-sky-300 ring-1 ring-inset ring-sky-500/25">
+                    <ShieldIcon className="w-3 h-3" />
+                    <span>LDAP / Active Directory sign-in enabled</span>
+                  </div>
+                )}
+                {authProviders?.enforceSsoForNonAdmins && !isMfaStep && (
+                  <div className="rounded-md bg-ink-900/70 px-2.5 py-1.5 text-[0.6875rem] text-ink-400 border hairline">
+                    Local password login is restricted to system administrators. Standard users must sign in via SSO.
+                  </div>
+                )}
                 {formFields.map((field, index) => {
                   const isPassword = field.type.toUpperCase() === 'PASSWORD'
                   const isShown = Boolean(revealed[field.name])
@@ -354,13 +411,24 @@ export function LoginPage() {
               </form>
             )}
 
-            {redirectFields.length > 0 && (
+            {(redirectFields.length > 0 || (authProviders?.oidcProviders.length ?? 0) > 0) && (
               <div className={formFields.length ? 'mt-5 pt-5 border-t hairline space-y-2.5' : 'space-y-2.5'}>
                 {formFields.length > 0 && (
                   <div className="text-center text-[0.6875rem] uppercase tracking-wider text-ink-500">
                     Single Sign-On
                   </div>
                 )}
+                {(authProviders?.oidcProviders ?? []).map((provider) => (
+                  <a
+                    key={provider.id}
+                    href={oidcLoginUrl(provider.id, destination)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-ink-800 px-4 py-2.5 text-xs font-medium text-ink-100 border hairline transition-colors hover:bg-ink-700"
+                  >
+                    <ShieldIcon className="w-3.5 h-3.5 text-avocado-400" />
+                    <span>Sign in with {provider.name}</span>
+                    <ExternalLinkIcon className="w-3.5 h-3.5 text-ink-400" />
+                  </a>
+                ))}
                 {redirectFields.map((field) => (
                   <a
                     key={field.name}

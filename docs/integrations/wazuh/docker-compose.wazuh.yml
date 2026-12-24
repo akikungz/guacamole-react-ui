@@ -1,13 +1,13 @@
 # Optional Wazuh SIEM Integration Overlay for Guacamole Bastion.
 #
 # Mode A — Forward to an existing external Wazuh Manager (recommended on low-disk/RAM hosts):
-#   AUDIT_SYSLOG_ADDR=wazuh.corp.local:514 docker compose -f docker-compose.yml -f docker-compose.wazuh.yml up -d
-#   Then copy ./docker/wazuh/decoders/guacamole_bastion_decoders.xml -> /var/ossec/etc/decoders/
-#   and ./docker/wazuh/rules/guacamole_bastion_rules.xml -> /var/ossec/etc/rules/ on the Wazuh Manager
+#   AUDIT_SYSLOG_ADDR=wazuh.corp.local:514 docker compose -f docker-compose.yml -f docs/integrations/wazuh/docker-compose.wazuh.yml up -d
+#   Then copy ./docs/integrations/wazuh/decoders/guacamole_bastion_decoders.xml -> /var/ossec/etc/decoders/
+#   and ./docs/integrations/wazuh/rules/guacamole_bastion_rules.xml -> /var/ossec/etc/rules/ on the Wazuh Manager
 #   and enable `<remote><connection>syslog</connection><port>514</port><protocol>udp</protocol></remote>`.
 #
 # Mode B — Run a lightweight Wazuh Manager container locally (requires >= 10 GB free disk & >= 4 GB RAM):
-#   docker compose -f docker-compose.yml -f docker-compose.wazuh.yml --profile wazuh up -d
+#   docker compose -f docker-compose.yml -f docs/integrations/wazuh/docker-compose.wazuh.yml --profile wazuh up -d
 
 services:
   custom-api:
@@ -32,8 +32,8 @@ services:
       - wazuh_etc:/var/ossec/etc
       - wazuh_logs:/var/ossec/logs
       - wazuh_queue:/var/ossec/queue
-      - ./docker/wazuh/decoders/guacamole_bastion_decoders.xml:/wazuh-config-mount/etc/decoders/guacamole_bastion_decoders.xml:ro
-      - ./docker/wazuh/rules/guacamole_bastion_rules.xml:/wazuh-config-mount/etc/rules/guacamole_bastion_rules.xml:ro
+      - ./docs/integrations/wazuh/decoders/guacamole_bastion_decoders.xml:/wazuh-config-mount/etc/decoders/guacamole_bastion_decoders.xml:ro
+      - ./docs/integrations/wazuh/rules/guacamole_bastion_rules.xml:/wazuh-config-mount/etc/rules/guacamole_bastion_rules.xml:ro
     networks:
       - default
 

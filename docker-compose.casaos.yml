@@ -49,9 +49,6 @@ services:
       POSTGRES_PASSWORD: guacamole_change_me
       GUACAMOLE_URL: http://guacamole:8080/guacamole
       CORS_ORIGIN: ""
-      AUDIT_RETENTION_DAYS: "365"
-      AUDIT_WEBHOOK_URL: ""
-      AUDIT_SYSLOG_ADDR: ""
       CREDENTIAL_VAULT_KEY: change_me_to_a_long_random_vault_secret
       RECORDING_SEARCH_PATH: /record
       RUST_LOG: guacamole_custom_api=info,tower_http=info
@@ -80,9 +77,6 @@ services:
         - container: CREDENTIAL_VAULT_KEY
           description:
             en_us: Master secret for AES-256-GCM Shared Accounts vault encryption at rest (set to a long random hex string and back it up)
-        - container: AUDIT_RETENTION_DAYS
-          description:
-            en_us: Retention window in days for tamper-evident audit logs (minimum 90)
 
   guacamole:
     image: guacamole/guacamole:1.6.0
@@ -97,6 +91,9 @@ services:
       POSTGRESQL_PASSWORD: guacamole_change_me
       REMOTE_IP_VALVE_ENABLED: "true"
       RECORDING_SEARCH_PATH: /record
+      HTTP_AUTH_ENABLED: "true"
+      HTTP_AUTH_HEADER: X-Bastion-Auth-User
+      POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
     volumes:
       - type: bind
         source: /DATA/AppData/guacamole-react-ui/recordings

@@ -36,13 +36,13 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
   - Tamper-resistant dual-tone diagonal watermark overlay (`{username}`, `{connection}`, `{timestamp}`, `{protocol}`, classification label).
   - **Server-enforced Idle Session Timeout** (in-flight WebSocket/HTTP tunnel activity inspection) with 60s countdown warning.
   - **Pre-Session Access Justification / Ticket ID Gate** issuing single-use/time-bounded access grants (`guac_ui_access_grants`).
-  - **Tamper-Evident Governance Audit Log** (`/settings/:ds/audit`) with PostgreSQL append-only triggers + SHA-256 hash chain verification (`/custom-api/audit/verify`), CSV export, and optional SIEM Webhook / RFC 5424 UDP Syslog forwarding.
+  - **Tamper-Evident Governance Audit Log** (`/settings/:ds/audit`) with PostgreSQL append-only triggers + SHA-256 hash chain verification (`/custom-api/audit/verify`), CSV export, configurable retention window (`90–3650d`), and UI-managed **Log Forwarding & SIEM Sinks** (Webhook JSON + HMAC-SHA256, Syslog UDP/TCP in RFC 5424 / JSON / CEF with event filters, Test Send & delivery stats).
   - **Mandatory Auto-Recording & Retention** (`${HISTORY_PATH}/${HISTORY_UUID}`): Enforced server-side on all connections and hidden from connection forms, with live `/record` disk health monitoring and scheduled/manual auto-purge retention (`recording_retention_days`).
-- **Shared Accounts Vault**: Central **AES-256-GCM** encrypted credential vault (`/settings/:ds/credentials`, backed by `CREDENTIAL_VAULT_KEY`) for reusable SSH passwords/private keys and RDP domain credentials. Secrets are resolved and injected server-side by the Rust gateway and redacted from downstream API responses, with live synchronization across linked connections when rotated.
-- **Streamlined Connection Management (SSH & RDP Policy)**: Fast connection setup restricted cleanly to **SSH & RDP** protocols (enforced both in the UI and Rust gateway, with RDP SFTP hygiene), clipboard DLP & read-only controls, templates, and bulk CSV/JSON import.
+- **Shared Accounts Vault**: Central **AES-256-GCM** encrypted credential vault (`/settings/:ds/credentials`, backed by `CREDENTIAL_VAULT_KEY`) for reusable SSH passwords/private keys and RDP/VNC/Telnet password credentials. Secrets are resolved and injected server-side by the Rust gateway and redacted from downstream API responses, with live synchronization across linked connections when rotated. An amber Admin UI banner warns if `CREDENTIAL_VAULT_KEY` is not explicitly set.
+- **UI-Controlled Protocol Policy**: Toggle which protocols (`ssh`, `rdp`, `vnc`, `telnet`, `kubernetes`) are allowed directly from **Settings → Security** (defaults to `ssh` & `rdp`, enforced in both UI and Rust gateway across all replicas via PostgreSQL `LISTEN/NOTIFY`).
 - **Settings & Administration (`/settings`)**:
-  - **Security & Watermark** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, idle timeout, and access justification toggle.
-  - **Identity & SSO** (`/settings/identity`, Admin): UI-managed **Authentik API**, **LDAP / Active Directory**, and **OpenID Connect** provider configuration with live connection testing and user/group directory sync into PostgreSQL.
+  - **Security & Governance** (`/settings/security`, Admin): Live dark/light session watermark preview, dynamic variables, opacity/density/angle/size controls, idle timeout, access justification toggle, **Allowed Protocols** toggles, **Audit Log Retention** (`90–3650d`), **RBAC Role Groups** (`auditorGroups`, `socOperatorGroups`), and **Enforce SSO for non-admins**.
+  - **Identity & SSO** (`/settings/identity`, Admin): Live UI-managed **LDAP / Active Directory** login, **OpenID Connect (OIDC)** login buttons (Authorization Code + PKCE S256 + JWKS verification + JIT provisioning), and **Authentik API** directory sync with scheduled auto-sync — no container env vars or restarts required.
   - **Branding & Theme** (`/settings/branding`, Admin): Custom logo, org identity, login banner, accent color presets (with WCAG-adaptive button contrast), and neutral/tinted surface palette.
   - **Preferences**: 15 display languages (official Guacamole translation bundles), IANA timezone selector, recent connections toggle & max count, default input method & OSK layout, default touch emulation mode, and password change.
   - **Active Sessions** (`/sessions`): Auto-refreshing live view of open sessions with KPI summary, elapsed timers, Join (when connectable), and individual or bulk Disconnect (with mandatory audit reason).
@@ -55,10 +55,10 @@ A full-featured **React 18 + TypeScript** enterprise bastion frontend and **Rust
 .
 ├── frontend/               # React 18 + TypeScript SPA, Vite config, Dockerfile & nginx template
 ├── backend/                # Rust (Axum + SQLx) Bastion Gateway, migrations & Dockerfile
-├── docker/                 # Postgres seed/init SQL, Authentik blueprint, Wazuh configs & VNC target
-├── k8s/                    # Kustomize manifests (base/, overlays/dev/, overlays/prod/)
-├── docs/                   # Screenshots & documentation assets
-└── docker-compose*.yml     # Core stack and optional integration overlays
+├── docker/                 # Core Postgres seed/init SQL & optional demo VNC target
+├── k8s/                    # Kustomize manifests (base/, overlays/dev/, overlays/prod/, overlays/ha/)
+├── docs/                   # Screenshots & optional 3rd-party integrations (docs/integrations/)
+└── docker-compose*.yml     # Core 4-service stack (ui, custom-api, guacamole+guacd, postgres)
 ```
 
 ## Rust Bastion Gateway & Customization API (`backend/`)
@@ -77,7 +77,9 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `guac_ui_access_grants` — short-lived, tunnel-bound session access justification grants.
 - `guac_ui_credentials` — AES-256-GCM encrypted Shared Accounts vault entries (passwords, SSH private keys, passphrases).
 - `guac_ui_connection_credentials` — live bindings between Guacamole connections and Shared Account vault IDs.
-- `guac_ui_identity_providers` — UI-managed Authentik API, LDAP/AD, and OIDC provider configs with AES-256-GCM encrypted secrets and sync status.
+- `guac_ui_identity_providers` — UI-managed Authentik API, LDAP/AD, and OIDC provider configs with AES-256-GCM encrypted secrets, auto-sync schedule, and sync status.
+- `guac_ui_log_sinks` — UI-managed webhook & syslog (UDP/TCP, RFC 5424/JSON/CEF) SIEM forwarding sinks with event filters, encrypted secrets, and delivery counters.
+- `guac_ui_oidc_states` & `guac_ui_oidc_tickets` — short-lived HA-safe PKCE/state and encrypted one-time login handoff tables for OIDC SSO.
 
 ### Endpoints (`/custom-api/*` & Gateway Routes)
 
@@ -95,6 +97,8 @@ Both security enforcement (API/tunnel gateway + AES-256-GCM Shared Accounts vaul
 - `GET /custom-api/favorites`, `PUT /custom-api/favorites`, `DELETE /custom-api/favorites/*key` — per-user synced pinned targets
 - `GET /custom-api/audit/events`, `GET /custom-api/audit/verify`, `GET /custom-api/audit/export.csv`, `POST /custom-api/audit/session-access` — tamper-evident audit log, hash-chain verification, CSV export, and pre-session access grants
 - `POST /custom-api/sessions/keepalive` — explicit session idle-timer keepalive heartbeat
+- `GET /custom-api/auth/providers`, `GET /custom-api/auth/oidc/:id/login`, `GET /custom-api/auth/oidc/:id/callback`, `POST /custom-api/auth/oidc/exchange` — public OIDC PKCE SSO & LDAP login discovery endpoints
+- `GET/POST /custom-api/log-sinks`, `PUT/DELETE /custom-api/log-sinks/:id`, `POST /custom-api/log-sinks/:id/test` — UI-managed SIEM / log forwarding sink management & test delivery (`ADMINISTER` required)
 - `GET /custom-api/identity/status`, `GET/POST/PUT/DELETE /custom-api/identity/providers`, `POST /custom-api/identity/providers/:id/test`, `POST /custom-api/identity/providers/:id/sync` — Identity provider testing & directory sync (`ADMINISTER` required)
 - `GET /custom-api/storage/recordings`, `POST /custom-api/storage/recordings/purge` — recording volume disk health, footprint & expired session recording cleanup (`Auditor` / `ADMINISTER`)
 - `/api/*`, `/websocket-tunnel`, `/tunnel` — hardened Guacamole REST & tunnel proxies enforcing access grants, idle timeouts, mandatory recording, protocol restrictions, and Shared Account secret injection/redaction

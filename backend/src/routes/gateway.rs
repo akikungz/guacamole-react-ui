@@ -37,6 +37,7 @@ use crate::{
             remove_connection_credential_binding, resolve_shared_credential_for_user,
             upsert_connection_credential_binding,
         },
+        sso,
     },
     state::{ActiveTunnelTracker, AppState, SecurityPolicySnapshot},
 };
@@ -1517,6 +1518,7 @@ async fn handle_tokens_post(
     let mut has_key = false;
     let mut has_token = false;
     let mut attempted_username: Option<String> = None;
+    let mut attempted_password: Option<String> = None;
 
     for (k, v) in form_urlencoded::parse(&bytes) {
         match k.as_ref() {
@@ -1527,9 +1529,43 @@ async fn handle_tokens_post(
                     attempted_username = Some(trimmed.to_string());
                 }
             }
+            "password" => {
+                if !v.is_empty() {
+                    attempted_password = Some(v.to_string());
+                }
+            }
             "key" => has_key = true,
             "token" => has_token = true,
             _ => {}
+        }
+    }
+
+    // Attempt real UI-managed LDAP authentication before falling back to local Guacamole auth.
+    if has_username && !has_key && !has_token {
+        if let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref()) {
+            if let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
+                match ldap_result {
+                    Ok(auth_json) => return (StatusCode::OK, Json(auth_json)).into_response(),
+                    Err(msg) => {
+                        record_audit_event(
+                            state,
+                            "AUTH_LOGIN_FAILED",
+                            u,
+                            actor_ip,
+                            "auth",
+                            u,
+                            &msg,
+                            json!({ "authMethod": "ldap" }),
+                        )
+                        .await;
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "message": msg, "type": "INVALID_CREDENTIALS" })),
+                        )
+                            .into_response();
+                    }
+                }
+            }
         }
     }
 
@@ -1581,6 +1617,42 @@ async fn handle_tokens_post(
                 )
                 .await;
             } else {
+                // Enforce "SSO required for non-admins" policy when enabled in Admin UI.
+                let enforce_sso = state
+                    .get_security_policy()
+                    .await
+                    .map(|p| p.enforce_sso_for_non_admins)
+                    .unwrap_or(false);
+                if enforce_sso {
+                    if let Some(issued_token) = parsed_json.get("authToken").and_then(Value::as_str) {
+                        if let Ok(verified) = verify_token_str(state, issued_token).await {
+                            if !verified.is_admin {
+                                let revoke_url = format!("{upstream_url}/{issued_token}");
+                                let _ = state.http.delete(&revoke_url).send().await;
+                                evict_cached_token(state, issued_token).await;
+                                record_audit_event(
+                                    state,
+                                    "AUTH_LOGIN_FAILED",
+                                    res_username,
+                                    actor_ip,
+                                    "auth",
+                                    ds,
+                                    "Local password login blocked by SSO enforcement policy",
+                                    json!({ "dataSource": ds, "errorType": "SSO_REQUIRED" }),
+                                )
+                                .await;
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({
+                                        "message": "Local password login is disabled by organization policy. Please sign in with SSO.",
+                                        "type": "SSO_REQUIRED"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                        }
+                    }
+                }
                 record_audit_event(
                     state,
                     "AUTH_LOGIN_SUCCESS",
@@ -1674,7 +1746,7 @@ async fn handle_connection_mutation(
     let mut patch_binding_actions: Vec<PatchCredentialAction> = Vec::new();
 
     if *method == Method::PATCH {
-        if let Err(msg) = validate_allowed_protocols_on_patch_array(&json_val) {
+        if let Err(msg) = validate_allowed_protocols_on_patch_array(&json_val, &policy.allowed_protocols) {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
@@ -1693,7 +1765,7 @@ async fn handle_connection_mutation(
         }
         sanitize_rdp_sftp_on_patch_array(&mut json_val);
     } else {
-        if let Err(msg) = validate_allowed_protocol_on_connection_json(&json_val) {
+        if let Err(msg) = validate_allowed_protocol_on_connection_json(&json_val, &policy.allowed_protocols) {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "message": msg, "type": "BAD_REQUEST" })),
@@ -2072,26 +2144,40 @@ async fn inject_shared_credentials_on_patch_array(
     Ok(actions)
 }
 
-fn is_allowed_protocol(proto: &str) -> bool {
-    matches!(proto.trim().to_ascii_lowercase().as_str(), "ssh" | "rdp")
+fn is_allowed_protocol(proto: &str, allowed_protocols: &[String]) -> bool {
+    let target = proto.trim().to_ascii_lowercase();
+    allowed_protocols
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case(&target))
 }
 
-pub fn validate_allowed_protocol_on_connection_json(val: &Value) -> Result<(), String> {
+pub fn validate_allowed_protocol_on_connection_json(
+    val: &Value,
+    allowed_protocols: &[String],
+) -> Result<(), String> {
     let Some(obj) = val.as_object() else {
         return Ok(());
     };
     let Some(proto) = obj.get("protocol").and_then(Value::as_str) else {
         return Ok(());
     };
-    if !is_allowed_protocol(proto) {
+    if !is_allowed_protocol(proto, allowed_protocols) {
+        let enabled = allowed_protocols
+            .iter()
+            .map(|p| p.to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(format!(
-            "Protocol '{proto}' is disabled by organization policy. Only SSH and RDP are permitted."
+            "Protocol '{proto}' is disabled by organization policy. Enabled protocols: {enabled}."
         ));
     }
     Ok(())
 }
 
-fn validate_allowed_protocols_on_patch_array(val: &Value) -> Result<(), String> {
+fn validate_allowed_protocols_on_patch_array(
+    val: &Value,
+    allowed_protocols: &[String],
+) -> Result<(), String> {
     let Some(arr) = val.as_array() else {
         return Ok(());
     };
@@ -2102,7 +2188,7 @@ fn validate_allowed_protocols_on_patch_array(val: &Value) -> Result<(), String> 
         let op = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
         if matches!(op, "add" | "replace") {
             if let Some(v) = op_obj.get("value") {
-                validate_allowed_protocol_on_connection_json(v)?;
+                validate_allowed_protocol_on_connection_json(v, allowed_protocols)?;
             }
         }
     }
@@ -2577,6 +2663,9 @@ fn is_hop_by_hop_or_managed(name: &str, strip_content_length_and_encoding: bool)
             | "host"
             | "x-audit-reason"
             | "x-audit-reason-encoding"
+            | "x-bastion-auth-user"
+            | "remote_user"
+            | "remote-user"
     ) {
         return true;
     }
@@ -2777,13 +2866,18 @@ mod tests {
 
     #[test]
     fn enforces_allowed_protocols_and_rdp_sftp_hygiene() {
-        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "ssh"})).is_ok());
-        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "rdp"})).is_ok());
-        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "vnc"})).is_err());
-        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "telnet"})).is_err());
+        let default_allowed = vec!["ssh".to_string(), "rdp".to_string()];
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "ssh"}), &default_allowed).is_ok());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "rdp"}), &default_allowed).is_ok());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "vnc"}), &default_allowed).is_err());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "telnet"}), &default_allowed).is_err());
         assert!(
-            validate_allowed_protocol_on_connection_json(&json!({"protocol": "kubernetes"})).is_err()
+            validate_allowed_protocol_on_connection_json(&json!({"protocol": "kubernetes"}), &default_allowed).is_err()
         );
+
+        let expanded = vec!["ssh".to_string(), "rdp".to_string(), "vnc".to_string()];
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "vnc"}), &expanded).is_ok());
+        assert!(validate_allowed_protocol_on_connection_json(&json!({"protocol": "telnet"}), &expanded).is_err());
 
         let mut rdp_no_sftp = json!({
             "protocol": "rdp",
@@ -2852,6 +2946,15 @@ mod tests {
         assert!(!obj.contains_key("password"));
         assert!(!obj.contains_key("private-key"));
         assert!(!obj.contains_key("passphrase"));
+    }
+
+    #[test]
+    fn strips_internal_auth_headers_from_external_requests() {
+        assert!(is_hop_by_hop_or_managed("X-Bastion-Auth-User", false));
+        assert!(is_hop_by_hop_or_managed("x-bastion-auth-user", true));
+        assert!(is_hop_by_hop_or_managed("REMOTE_USER", false));
+        assert!(is_hop_by_hop_or_managed("remote-user", false));
+        assert!(!is_hop_by_hop_or_managed("Guacamole-Token", false));
     }
 
     #[test]

@@ -58,6 +58,21 @@ spec:
                 configMapKeyRef:
                   name: bastion-config
                   key: RECORDING_SEARCH_PATH
+            - name: HTTP_AUTH_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: bastion-config
+                  key: HTTP_AUTH_ENABLED
+            - name: HTTP_AUTH_HEADER
+              valueFrom:
+                configMapKeyRef:
+                  name: bastion-config
+                  key: HTTP_AUTH_HEADER
+            - name: POSTGRESQL_AUTO_CREATE_ACCOUNTS
+              valueFrom:
+                configMapKeyRef:
+                  name: bastion-config
+                  key: POSTGRESQL_AUTO_CREATE_ACCOUNTS
           volumeMounts:
             - name: recordings
               mountPath: /record

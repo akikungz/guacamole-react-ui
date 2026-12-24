@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
@@ -42,8 +43,20 @@ const TYPE_META: Record<IdentityProviderType, { label: string; badge: string; hi
   oidc: {
     label: 'OpenID Connect',
     badge: 'bg-amber-500/15 text-amber-300 ring-amber-500/30',
-    hint: 'Verify OIDC discovery & JWKS health. Plain OIDC uses Just-in-Time user creation on first sign-in.',
+    hint: 'Enable real SSO sign-in buttons on the login page via Authorization Code + PKCE (S256) and Just-in-Time user/group provisioning.',
   },
+}
+
+const SYNC_INTERVAL_OPTIONS = [
+  { value: 0, label: 'Manual only' },
+  { value: 15, label: 'Every 15 minutes' },
+  { value: 60, label: 'Hourly (60 min)' },
+  { value: 360, label: 'Every 6 hours' },
+  { value: 1440, label: 'Daily (24 hours)' },
+]
+
+function oidcCallbackUrl(providerId?: string): string {
+  return `${window.location.origin}/custom-api/auth/oidc/${providerId ?? '<provider-id>'}/callback`
 }
 
 function emptyConfig(type: IdentityProviderType): IdentityProviderConfig {
@@ -156,7 +169,7 @@ export function IdentityTab({ isAdmin }: { isAdmin: boolean }) {
             <div>
               <h2 className="text-sm font-semibold text-ink-50">Directory &amp; SSO Integration</h2>
               <p className="mt-0.5 text-xs text-ink-400">
-                Add Authentik API, LDAP / Active Directory, or OpenID Connect providers to test connectivity and pre-sync users &amp; groups into Guacamole PostgreSQL.
+                Configure Authentik API, LDAP / Active Directory, and OpenID Connect right here — no container env vars or restarts required. Enabled LDAP &amp; OIDC providers authenticate users live on the login page.
               </p>
             </div>
           </div>
@@ -181,22 +194,34 @@ export function IdentityTab({ isAdmin }: { isAdmin: boolean }) {
               {status ? `${status.enabledProvidersCount} active / ${status.providersCount} total` : '—'}
             </div>
           </div>
-          <div className="rounded-lg bg-ink-850/80 border hairline px-3.5 py-2.5">
-            <div className="text-[0.6875rem] uppercase tracking-wider text-ink-400">Auditor Role Groups</div>
+          <Link
+            to="/settings/security"
+            className="rounded-lg bg-ink-850/80 border hairline hover:border-avocado-500/40 px-3.5 py-2.5 transition-colors block"
+          >
+            <div className="flex items-center justify-between text-[0.6875rem] uppercase tracking-wider text-ink-400">
+              <span>Auditor Role Groups</span>
+              <span className="text-avocado-400 normal-case tracking-normal">Edit →</span>
+            </div>
             <div className="mt-1 font-mono text-[0.75rem] text-ink-200 truncate">
               {status?.auditorGroups.length ? status.auditorGroups.join(', ') : 'bastion-auditors'}
             </div>
-          </div>
-          <div className="rounded-lg bg-ink-850/80 border hairline px-3.5 py-2.5">
-            <div className="text-[0.6875rem] uppercase tracking-wider text-ink-400">SOC Operator Groups</div>
+          </Link>
+          <Link
+            to="/settings/security"
+            className="rounded-lg bg-ink-850/80 border hairline hover:border-avocado-500/40 px-3.5 py-2.5 transition-colors block"
+          >
+            <div className="flex items-center justify-between text-[0.6875rem] uppercase tracking-wider text-ink-400">
+              <span>SOC Operator Groups</span>
+              <span className="text-avocado-400 normal-case tracking-normal">Edit →</span>
+            </div>
             <div className="mt-1 font-mono text-[0.75rem] text-ink-200 truncate">
               {status?.socOperatorGroups.length ? status.socOperatorGroups.join(', ') : 'bastion-soc'}
             </div>
-          </div>
+          </Link>
         </div>
 
         <p className="text-[0.75rem] text-ink-400">
-          Note: Synced accounts are created with random unguessable local password hashes so they cannot be logged into with blank/default local passwords. Active login authentication uses Guacamole&apos;s OpenID / LDAP extensions configured at deployment.
+          SSO &amp; LDAP login is handled live by <code className="font-mono">custom-api</code> using internal header exchange and Just-in-Time provisioning. Accounts receive random unguessable local password hashes so they cannot be signed into with blank local passwords.
         </p>
       </div>
 
@@ -276,6 +301,26 @@ export function IdentityTab({ isAdmin }: { isAdmin: boolean }) {
                       {p.providerType === 'ldap' &&
                         `${p.config.encryptionMethod === 'ssl' ? 'ldaps' : 'ldap'}://${p.config.hostname}:${p.config.port ?? 636} · ${p.config.userBaseDn}`}
                     </p>
+                    {p.providerType === 'oidc' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[0.6875rem] text-ink-400">
+                        <span>Callback URL:</span>
+                        <code className="rounded bg-ink-950/70 px-1.5 py-0.5 font-mono text-ink-200 border hairline break-all">
+                          {oidcCallbackUrl(p.id)}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void navigator.clipboard?.writeText(oidcCallbackUrl(p.id))}
+                          className="rounded bg-ink-800 px-2 py-0.5 text-ink-200 border hairline hover:bg-ink-700"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    )}
+                    {p.providerType !== 'oidc' && p.syncIntervalMinutes > 0 && (
+                      <p className="text-[0.6875rem] text-avocado-300">
+                        Auto-sync: every {p.syncIntervalMinutes} min
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -402,6 +447,9 @@ function ProviderModal({
   )
   const [secret, setSecret] = useState('')
   const [clearSecret, setClearSecret] = useState(false)
+  const [syncIntervalMinutes, setSyncIntervalMinutes] = useState<number>(
+    initial?.syncIntervalMinutes ?? 0,
+  )
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -429,6 +477,7 @@ function ProviderModal({
       enabled,
       description: description.trim(),
       config,
+      syncIntervalMinutes: providerType === 'oidc' ? 0 : syncIntervalMinutes,
       ...(secret.trim() ? { secret: secret.trim() } : {}),
       ...(clearSecret ? { clearSecret: true } : {}),
     }
@@ -481,9 +530,9 @@ function ProviderModal({
                 disabled={Boolean(initial)}
                 className="field text-xs"
               >
-                <option value="authentik">Authentik API (Recommended)</option>
-                <option value="ldap">LDAP / Active Directory</option>
-                <option value="oidc">OpenID Connect (Discovery Test)</option>
+                <option value="authentik">Authentik API (Directory Sync)</option>
+                <option value="ldap">LDAP / Active Directory (Login &amp; Sync)</option>
+                <option value="oidc">OpenID Connect (SSO Login Button)</option>
               </select>
             </div>
             <div>
@@ -558,9 +607,34 @@ function ProviderModal({
                   <label className="block text-xs font-medium text-ink-300 mb-1">Client ID</label>
                   <input
                     type="text"
+                    required
                     value={config.clientId ?? ''}
                     onChange={(e) => updateCfg('clientId', e.target.value)}
                     placeholder="guacamole-bastion"
+                    className="field font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-ink-300 mb-1">
+                    Client Secret {initial?.hasSecret ? '(leave blank to keep)' : '(opt. for public PKCE)'}
+                  </label>
+                  <input
+                    type="password"
+                    value={secret}
+                    onChange={(e) => setSecret(e.target.value)}
+                    placeholder="Encrypted at rest with AES-256-GCM"
+                    className="field font-mono text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-ink-300 mb-1">Username Claim</label>
+                  <input
+                    type="text"
+                    value={config.usernameClaim ?? 'preferred_username'}
+                    onChange={(e) => updateCfg('usernameClaim', e.target.value)}
+                    placeholder="preferred_username"
                     className="field font-mono text-xs"
                   />
                 </div>
@@ -574,6 +648,28 @@ function ProviderModal({
                     className="field font-mono text-xs"
                   />
                 </div>
+              </div>
+              <div className="rounded-lg bg-ink-950/70 p-3 border hairline space-y-1.5 text-[0.7rem] text-ink-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-ink-200">Redirect / Callback URL</span>
+                  {initial && (
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(oidcCallbackUrl(initial.id))}
+                      className="rounded bg-ink-800 px-2 py-0.5 text-ink-200 border hairline hover:bg-ink-700"
+                    >
+                      Copy URL
+                    </button>
+                  )}
+                </div>
+                <code className="block font-mono text-[0.6875rem] text-avocado-300 break-all">
+                  {oidcCallbackUrl(initial?.id)}
+                </code>
+                {!initial && (
+                  <p className="text-ink-500">
+                    Save this provider first to get the exact generated Callback URL to register in your IdP.
+                  </p>
+                )}
               </div>
             </>
           )}
@@ -672,6 +768,25 @@ function ProviderModal({
                 />
               </div>
             </>
+          )}
+
+          {providerType !== 'oidc' && (
+            <div>
+              <label className="block text-xs font-medium text-ink-300 mb-1">
+                Scheduled Auto-Sync
+              </label>
+              <select
+                value={syncIntervalMinutes}
+                onChange={(e) => setSyncIntervalMinutes(Number(e.target.value) || 0)}
+                className="field text-xs"
+              >
+                {SYNC_INTERVAL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
           {initial?.hasSecret && (

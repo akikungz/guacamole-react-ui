@@ -1,4 +1,4 @@
-use std::{fmt::Write, sync::Arc};
+use std::fmt::Write;
 
 use axum::{
     Json,
@@ -17,12 +17,12 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuditorUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
-    config::Config,
     error::ApiResult,
     models::{
         AuditEventDto, AuditEventPageDto, AuditVerifyResponse, SessionAccessGrantResponse,
         SessionAccessLogRequest,
     },
+    routes::log_sinks,
     state::AppState,
 };
 
@@ -89,7 +89,7 @@ pub struct AuditQueryParams {
     pub offset: Option<i64>,
 }
 
-fn emit_structured_and_siem(http: Client, config: Arc<Config>, dto: AuditEventDto) {
+fn emit_structured_and_siem(state: &AppState, dto: AuditEventDto) {
     tracing::info!(
         target: "bastion_audit",
         seq = dto.seq,
@@ -102,6 +102,13 @@ fn emit_structured_and_siem(http: Client, config: Arc<Config>, dto: AuditEventDt
         event_hash = %dto.event_hash,
         "audit_event"
     );
+
+    // Forward to UI-configured log forwarding / SIEM sinks (webhook & syslog).
+    log_sinks::dispatch_to_configured_sinks(state.clone(), dto.clone());
+
+    // Legacy env-var fallback sinks (kept for backwards compatibility).
+    let http: Client = state.http.clone();
+    let config = state.config.clone();
 
     if let Some(webhook_url) = config.audit_webhook_url.clone() {
         let client = http.clone();
@@ -183,7 +190,7 @@ pub async fn record_audit_event(
     match res {
         Ok(row) => {
             let dto: AuditEventDto = row.into();
-            emit_structured_and_siem(state.http.clone(), state.config.clone(), dto);
+            emit_structured_and_siem(state, dto);
         }
         Err(err) => {
             tracing::warn!(error = %err, event_type, actor, "Failed to persist audit event");
@@ -381,7 +388,7 @@ pub async fn log_session_access(
     tx.commit().await?;
 
     let dto: AuditEventDto = row.into();
-    emit_structured_and_siem(state.http.clone(), state.config.clone(), dto.clone());
+    emit_structured_and_siem(&state, dto.clone());
 
     Ok((
         StatusCode::CREATED,
@@ -587,11 +594,14 @@ pub async fn export_audit_csv(
 
 /// Spawn periodic retention pruning respecting the >= 90-day compliance floor.
 pub fn spawn_audit_retention_task(state: AppState) {
-    let retention_days = state.config.audit_retention_days.max(90) as i32;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
         loop {
             interval.tick().await;
+            let retention_days = match state.get_security_policy().await {
+                Ok(policy) => policy.audit_retention_days.max(90) as i32,
+                Err(_) => state.config.audit_retention_days.max(90) as i32,
+            };
             if let Ok(mut tx) = state.db.begin().await {
                 let acquired: bool =
                     sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(948271626)")

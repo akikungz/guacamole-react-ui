@@ -6,6 +6,7 @@ import {
   fetchAuditEvents,
   verifyAuditChain,
 } from '../../api/customApi'
+import { LogSinksSection } from '../../components/LogSinksSection'
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -92,7 +93,8 @@ function parseDateBoundary(dateStr: string, endOfDay: boolean): number | undefin
   return Number.isFinite(ms) ? ms : undefined
 }
 
-export function AuditLogTab() {
+export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
+  const [subTab, setSubTab] = useState<'events' | 'sinks'>('events')
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [eventType, setEventType] = useState('')
@@ -162,6 +164,47 @@ export function AuditLogTab() {
 
   return (
     <div className="space-y-4">
+      {isAdmin && (
+        <div
+          role="tablist"
+          aria-label="Audit and SIEM sections"
+          className="inline-flex rounded-lg bg-ink-950/70 p-1 border hairline text-xs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'events'}
+            onClick={() => setSubTab('events')}
+            className={clsx(
+              'rounded-md px-3 py-1.5 font-medium transition-colors',
+              subTab === 'events'
+                ? 'bg-ink-800 text-ink-50 ring-1 ring-white/10'
+                : 'text-ink-400 hover:text-ink-200',
+            )}
+          >
+            Audit Events &amp; Chain
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'sinks'}
+            onClick={() => setSubTab('sinks')}
+            className={clsx(
+              'rounded-md px-3 py-1.5 font-medium transition-colors',
+              subTab === 'sinks'
+                ? 'bg-ink-800 text-ink-50 ring-1 ring-white/10'
+                : 'text-ink-400 hover:text-ink-200',
+            )}
+          >
+            Log Forwarding &amp; SIEM
+          </button>
+        </div>
+      )}
+
+      {isAdmin && subTab === 'sinks' ? (
+        <LogSinksSection />
+      ) : (
+        <>
       {/* Chain integrity status banner */}
       <div className="surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 text-xs">
@@ -445,6 +488,8 @@ export function AuditLogTab() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )

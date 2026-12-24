@@ -82,6 +82,7 @@ pub struct IdentityProviderDto {
     pub description: String,
     pub config: IdentityProviderConfig,
     pub has_secret: bool,
+    pub sync_interval_minutes: i16,
     pub last_sync_at: Option<DateTime<Utc>>,
     pub last_sync_status: Option<String>,
     pub last_sync_summary: String,
@@ -108,6 +109,8 @@ pub struct UpsertIdentityProviderRequest {
     pub secret: Option<String>,
     #[serde(default)]
     pub clear_secret: bool,
+    #[serde(default)]
+    pub sync_interval_minutes: i16,
 }
 
 fn default_true() -> bool {
@@ -153,6 +156,7 @@ struct ProviderRow {
     description: String,
     config: Value,
     secret_encrypted: String,
+    sync_interval_minutes: i16,
     last_sync_at: Option<DateTime<Utc>>,
     last_sync_status: Option<String>,
     last_sync_summary: String,
@@ -175,6 +179,7 @@ impl From<ProviderRow> for IdentityProviderDto {
             description: r.description,
             config,
             has_secret: !r.secret_encrypted.is_empty(),
+            sync_interval_minutes: r.sync_interval_minutes,
             last_sync_at: r.last_sync_at,
             last_sync_status: r.last_sync_status,
             last_sync_summary: r.last_sync_summary,
@@ -256,6 +261,11 @@ fn validate_provider_request(req: &UpsertIdentityProviderRequest) -> ApiResult<(
             ));
         }
     }
+    if !(0..=1440).contains(&req.sync_interval_minutes) {
+        return Err(ApiError::BadRequest(
+            "syncIntervalMinutes must be between 0 and 1440.".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -274,9 +284,17 @@ pub async fn get_identity_status(
     .fetch_one(&state.db)
     .await?;
 
+    let (auditor_groups, soc_operator_groups) = match state.get_security_policy().await {
+        Ok(p) => (p.auditor_groups, p.soc_operator_groups),
+        Err(_) => (
+            state.config.auditor_groups.clone(),
+            state.config.soc_operator_groups.clone(),
+        ),
+    };
+
     Ok(Json(IdentityStatusResponse {
-        auditor_groups: state.config.auditor_groups.clone(),
-        soc_operator_groups: state.config.soc_operator_groups.clone(),
+        auditor_groups,
+        soc_operator_groups,
         providers_count: counts.0,
         enabled_providers_count: counts.1,
     }))
@@ -290,7 +308,7 @@ pub async fn list_providers(
     let rows: Vec<ProviderRow> = sqlx::query_as(
         r#"
         SELECT id, name, provider_type, enabled, description, config, secret_encrypted,
-               last_sync_at, last_sync_status, last_sync_summary,
+               sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
                synced_users_count, synced_groups_count,
                created_by, updated_by, created_at, updated_at
         FROM guac_ui_identity_providers
@@ -322,11 +340,11 @@ pub async fn create_provider(
         r#"
         INSERT INTO guac_ui_identity_providers (
             id, name, provider_type, enabled, description, config, secret_encrypted,
-            created_by, updated_by, created_at, updated_at
+            sync_interval_minutes, created_by, updated_by, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, NOW(), NOW())
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, NOW(), NOW())
         RETURNING id, name, provider_type, enabled, description, config, secret_encrypted,
-                  last_sync_at, last_sync_status, last_sync_summary,
+                  sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
                   synced_users_count, synced_groups_count,
                   created_by, updated_by, created_at, updated_at
         "#,
@@ -338,6 +356,7 @@ pub async fn create_provider(
     .bind(payload.description.trim())
     .bind(&config_json)
     .bind(&secret_encrypted)
+    .bind(payload.sync_interval_minutes)
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
@@ -370,7 +389,7 @@ pub async fn update_provider(
     let existing: Option<ProviderRow> = sqlx::query_as(
         r#"
         SELECT id, name, provider_type, enabled, description, config, secret_encrypted,
-               last_sync_at, last_sync_status, last_sync_summary,
+               sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
                synced_users_count, synced_groups_count,
                created_by, updated_by, created_at, updated_at
         FROM guac_ui_identity_providers
@@ -409,11 +428,12 @@ pub async fn update_provider(
             description = $5,
             config = $6,
             secret_encrypted = $7,
-            updated_by = $8,
+            sync_interval_minutes = $8,
+            updated_by = $9,
             updated_at = NOW()
         WHERE id = $1
         RETURNING id, name, provider_type, enabled, description, config, secret_encrypted,
-                  last_sync_at, last_sync_status, last_sync_summary,
+                  sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
                   synced_users_count, synced_groups_count,
                   created_by, updated_by, created_at, updated_at
         "#,
@@ -425,6 +445,7 @@ pub async fn update_provider(
     .bind(payload.description.trim())
     .bind(&config_json)
     .bind(&secret_encrypted)
+    .bind(payload.sync_interval_minutes)
     .bind(&user.username)
     .fetch_one(&state.db)
     .await?;
@@ -483,7 +504,7 @@ async fn load_provider_with_secret(
     let row: ProviderRow = sqlx::query_as(
         r#"
         SELECT id, name, provider_type, enabled, description, config, secret_encrypted,
-               last_sync_at, last_sync_status, last_sync_summary,
+               sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
                synced_users_count, synced_groups_count,
                created_by, updated_by, created_at, updated_at
         FROM guac_ui_identity_providers
@@ -627,7 +648,7 @@ async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<
     }
 }
 
-fn build_ldap_url(cfg: &IdentityProviderConfig) -> (String, bool) {
+pub(crate) fn build_ldap_url(cfg: &IdentityProviderConfig) -> (String, bool) {
     let enc = cfg.encryption_method.trim().to_ascii_lowercase();
     let use_ssl = enc == "ssl" || (enc.is_empty() && cfg.port.unwrap_or(636) == 636);
     let use_starttls = enc == "starttls";
@@ -903,7 +924,26 @@ pub async fn sync_provider(
     }))
 }
 
-async fn upsert_guac_group(
+pub(crate) async fn upsert_guac_membership(
+    tx: &mut Transaction<'_, Postgres>,
+    group_id: i32,
+    entity_id: i32,
+) -> ApiResult<bool> {
+    let res = sqlx::query(
+        r#"
+        INSERT INTO guacamole_user_group_member (user_group_id, member_entity_id)
+        VALUES ($1, $2)
+        ON CONFLICT (user_group_id, member_entity_id) DO NOTHING
+        "#,
+    )
+    .bind(group_id)
+    .bind(entity_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub(crate) async fn upsert_guac_group(
     tx: &mut Transaction<'_, Postgres>,
     name: &str,
 ) -> ApiResult<(i32, i32, bool)> {
@@ -950,7 +990,7 @@ async fn upsert_guac_group(
     Ok((entity_id, group_id, true))
 }
 
-async fn upsert_guac_user(
+pub(crate) async fn upsert_guac_user(
     tx: &mut Transaction<'_, Postgres>,
     username: &str,
     full_name: Option<&str>,
@@ -1319,4 +1359,233 @@ async fn fetch_ldap_directory(
     let mut groups_vec: Vec<String> = all_groups.into_iter().collect();
     groups_vec.sort();
     Ok((users, groups_vec))
+}
+
+async fn run_sync_for_provider(
+    state: &AppState,
+    row: &ProviderRow,
+    cfg: &IdentityProviderConfig,
+    secret: &str,
+    actor: &str,
+    actor_ip: &str,
+) -> ApiResult<ProviderSyncResponse> {
+    let sync_result = match row.provider_type.as_str() {
+        "authentik" => fetch_authentik_directory(state, cfg, secret).await,
+        "ldap" => fetch_ldap_directory(cfg, secret).await,
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "Directory sync is not supported for provider type '{other}'."
+            )));
+        }
+    };
+
+    let (users, groups) = match sync_result {
+        Ok(data) => data,
+        Err(err_msg) => {
+            let _ = sqlx::query(
+                r#"
+                UPDATE guac_ui_identity_providers
+                SET last_sync_at = NOW(),
+                    last_sync_status = 'error',
+                    last_sync_summary = $2,
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(&row.id)
+            .bind(&err_msg)
+            .execute(&state.db)
+            .await;
+
+            return Ok(ProviderSyncResponse {
+                ok: false,
+                message: err_msg,
+                users_created: 0,
+                users_updated: 0,
+                groups_created: 0,
+                memberships_added: 0,
+                total_users_seen: 0,
+                total_groups_seen: 0,
+            });
+        }
+    };
+
+    let total_users_seen = users.len();
+    let total_groups_seen = groups.len();
+    let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
+    let mut groups_created = 0usize;
+    let mut group_ids: HashMap<String, i32> = HashMap::new();
+
+    for group_name in &groups {
+        let trimmed = group_name.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 {
+            continue;
+        }
+        let (_, group_id, created) = upsert_guac_group(&mut tx, trimmed).await?;
+        if created {
+            groups_created += 1;
+        }
+        group_ids.insert(trimmed.to_ascii_lowercase(), group_id);
+    }
+
+    let mut users_created = 0usize;
+    let mut users_updated = 0usize;
+    let mut memberships_added = 0usize;
+
+    for u in &users {
+        let username = u.username.trim();
+        if username.is_empty() || username.len() > 128 {
+            continue;
+        }
+        let (entity_id, created) = upsert_guac_user(
+            &mut tx,
+            username,
+            u.full_name.as_deref(),
+            u.email.as_deref(),
+            u.disabled,
+        )
+        .await?;
+        if created {
+            users_created += 1;
+        } else {
+            users_updated += 1;
+        }
+
+        for g_name in &u.groups {
+            let trimmed_g = g_name.trim();
+            if trimmed_g.is_empty() || trimmed_g.len() > 128 {
+                continue;
+            }
+            let key = trimmed_g.to_ascii_lowercase();
+            let group_id = if let Some(&gid) = group_ids.get(&key) {
+                gid
+            } else {
+                let (_, gid, g_created) = upsert_guac_group(&mut tx, trimmed_g).await?;
+                if g_created {
+                    groups_created += 1;
+                }
+                group_ids.insert(key, gid);
+                gid
+            };
+            if upsert_guac_membership(&mut tx, group_id, entity_id).await? {
+                memberships_added += 1;
+            }
+        }
+    }
+
+    let summary = format!(
+        "Synced {total_users_seen} user(s) (+{users_created} new, {users_updated} updated) and {total_groups_seen} group(s) (+{groups_created} new, +{memberships_added} memberships)."
+    );
+
+    sqlx::query(
+        r#"
+        UPDATE guac_ui_identity_providers
+        SET last_sync_at = NOW(),
+            last_sync_status = 'ok',
+            last_sync_summary = $2,
+            synced_users_count = $3,
+            synced_groups_count = $4,
+            updated_by = $5,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(&row.id)
+    .bind(&summary)
+    .bind(total_users_seen as i32)
+    .bind(total_groups_seen as i32)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    record_audit_event(
+        state,
+        "IDENTITY_DIRECTORY_SYNCED",
+        actor,
+        actor_ip,
+        "identity_provider",
+        &row.name,
+        "",
+        json!({
+            "id": row.id,
+            "providerType": row.provider_type,
+            "usersCreated": users_created,
+            "usersUpdated": users_updated,
+            "groupsCreated": groups_created,
+            "membershipsAdded": memberships_added,
+            "totalUsers": total_users_seen,
+            "totalGroups": total_groups_seen,
+        }),
+    )
+    .await;
+
+    Ok(ProviderSyncResponse {
+        ok: true,
+        message: summary,
+        users_created,
+        users_updated,
+        groups_created,
+        memberships_added,
+        total_users_seen,
+        total_groups_seen,
+    })
+}
+
+/// Periodically auto-sync enabled LDAP/Authentik providers whose `sync_interval_minutes > 0`
+/// is due, coordinated across HA replicas via a PostgreSQL transaction advisory lock.
+pub fn spawn_identity_autosync_task(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
+        loop {
+            interval.tick().await;
+            let locked: bool = match sqlx::query_scalar("SELECT pg_try_advisory_lock(948271629)")
+                .fetch_one(&state.db)
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if !locked {
+                continue;
+            }
+
+            let due: Result<Vec<ProviderRow>, sqlx::Error> = sqlx::query_as(
+                r#"
+                SELECT id, name, provider_type, enabled, description, config, secret_encrypted,
+                       sync_interval_minutes, last_sync_at, last_sync_status, last_sync_summary,
+                       synced_users_count, synced_groups_count,
+                       created_by, updated_by, created_at, updated_at
+                FROM guac_ui_identity_providers
+                WHERE enabled = TRUE
+                  AND provider_type IN ('authentik', 'ldap')
+                  AND sync_interval_minutes > 0
+                  AND (
+                      last_sync_at IS NULL
+                      OR last_sync_at < NOW() - make_interval(mins => sync_interval_minutes)
+                  )
+                "#,
+            )
+            .fetch_all(&state.db)
+            .await;
+
+            if let Ok(rows) = due {
+                for row in rows {
+                    let cfg: IdentityProviderConfig =
+                        serde_json::from_value(row.config.clone()).unwrap_or_default();
+                    let secret = decrypt_secret(&state.config.vault_key, &row.secret_encrypted)
+                        .unwrap_or_default();
+                    match run_sync_for_provider(&state, &row, &cfg, &secret, "system-autosync", "").await {
+                        Ok(res) => tracing::info!(provider = %row.name, ok = res.ok, message = %res.message, "Identity auto-sync completed"),
+                        Err(err) => tracing::warn!(provider = %row.name, error = %err, "Identity auto-sync error"),
+                    }
+                }
+            }
+
+            let _ = sqlx::query("SELECT pg_advisory_unlock(948271629)")
+                .execute(&state.db)
+                .await;
+        }
+    });
 }

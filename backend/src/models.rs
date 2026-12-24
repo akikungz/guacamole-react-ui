@@ -9,6 +9,73 @@ use crate::error::ApiError;
 const MAX_LOGO_LEN: usize = 768 * 1024; // ~512 KB binary encoded as base64 data URI
 const MAX_THUMBNAIL_LEN: usize = 256 * 1024;
 
+pub const SUPPORTED_PROTOCOLS: &[&str] = &["ssh", "rdp", "vnc", "telnet", "kubernetes"];
+
+pub fn default_allowed_protocols() -> Vec<String> {
+    vec!["ssh".to_string(), "rdp".to_string()]
+}
+
+pub fn default_audit_retention_days() -> i16 {
+    365
+}
+
+pub fn default_auditor_groups() -> Vec<String> {
+    vec!["bastion-auditors".to_string(), "auditors".to_string()]
+}
+
+pub fn default_soc_operator_groups() -> Vec<String> {
+    vec!["bastion-soc".to_string(), "soc-operators".to_string()]
+}
+
+pub fn normalize_allowed_protocols(input: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    for raw in input {
+        let p = raw.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            continue;
+        }
+        if !SUPPORTED_PROTOCOLS.contains(&p.as_str()) {
+            return Err(ApiError::BadRequest(format!(
+                "Unsupported protocol '{raw}'. Supported protocols: {}.",
+                SUPPORTED_PROTOCOLS.join(", ")
+            )));
+        }
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.is_empty() {
+        return Err(ApiError::BadRequest(
+            "At least one protocol must remain enabled.".into(),
+        ));
+    }
+    Ok(out)
+}
+
+pub fn normalize_group_names(input: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    for raw in input {
+        let g = raw.trim().to_ascii_lowercase();
+        if g.is_empty() {
+            continue;
+        }
+        if g.len() > 128 {
+            return Err(ApiError::BadRequest(format!(
+                "Group name '{g}' exceeds maximum length of 128 characters."
+            )));
+        }
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    if out.len() > 50 {
+        return Err(ApiError::BadRequest(
+            "A maximum of 50 group names may be configured per role.".into(),
+        ));
+    }
+    Ok(out)
+}
+
 // ---- Branding ---------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,7 +207,7 @@ pub struct UpsertTemplateRequest {
 }
 
 impl UpsertTemplateRequest {
-    pub fn validate(&self) -> Result<(), ApiError> {
+    pub fn validate(&self, allowed_protocols: &[String]) -> Result<(), ApiError> {
         if self.name.trim().is_empty() || self.name.len() > 160 {
             return Err(ApiError::BadRequest(
                 "Template name must be between 1 and 160 characters.".into(),
@@ -151,10 +218,18 @@ impl UpsertTemplateRequest {
                 "Template description must be 1000 characters or fewer.".into(),
             ));
         }
-        let proto = self.protocol.trim().to_lowercase();
-        if !matches!(proto.as_str(), "ssh" | "rdp") {
+        let proto = self.protocol.trim().to_ascii_lowercase();
+        if !allowed_protocols
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&proto))
+        {
+            let allowed_label = allowed_protocols
+                .iter()
+                .map(|p| p.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(ApiError::BadRequest(format!(
-                "Protocol '{proto}' is disabled by organization policy. Only 'ssh' and 'rdp' are permitted."
+                "Protocol '{proto}' is disabled by organization policy. Enabled protocols: {allowed_label}."
             )));
         }
         Ok(())
@@ -293,6 +368,11 @@ pub struct SecurityPolicyResponse {
     pub idle_timeout_minutes: i16,
     pub require_access_reason: bool,
     pub recording_retention_days: i16,
+    pub allowed_protocols: Vec<String>,
+    pub audit_retention_days: i16,
+    pub auditor_groups: Vec<String>,
+    pub soc_operator_groups: Vec<String>,
+    pub enforce_sso_for_non_admins: bool,
     pub updated_by: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
@@ -323,6 +403,16 @@ pub struct UpdateSecurityPolicyRequest {
     pub require_access_reason: bool,
     #[serde(default = "default_recording_retention_days")]
     pub recording_retention_days: i16,
+    #[serde(default = "default_allowed_protocols")]
+    pub allowed_protocols: Vec<String>,
+    #[serde(default = "default_audit_retention_days")]
+    pub audit_retention_days: i16,
+    #[serde(default = "default_auditor_groups")]
+    pub auditor_groups: Vec<String>,
+    #[serde(default = "default_soc_operator_groups")]
+    pub soc_operator_groups: Vec<String>,
+    #[serde(default)]
+    pub enforce_sso_for_non_admins: bool,
 }
 
 impl UpdateSecurityPolicyRequest {
@@ -367,6 +457,14 @@ impl UpdateSecurityPolicyRequest {
                 "recordingRetentionDays must be between 0 and 3650.".into(),
             ));
         }
+        let _ = normalize_allowed_protocols(&self.allowed_protocols)?;
+        if !(90..=3650).contains(&self.audit_retention_days) {
+            return Err(ApiError::BadRequest(
+                "auditRetentionDays must be between 90 and 3650.".into(),
+            ));
+        }
+        let _ = normalize_group_names(&self.auditor_groups)?;
+        let _ = normalize_group_names(&self.soc_operator_groups)?;
         Ok(())
     }
 }
@@ -735,6 +833,11 @@ mod tests {
             idle_timeout_minutes: 30,
             require_access_reason: false,
             recording_retention_days: 90,
+            allowed_protocols: default_allowed_protocols(),
+            audit_retention_days: 365,
+            auditor_groups: default_auditor_groups(),
+            soc_operator_groups: default_soc_operator_groups(),
+            enforce_sso_for_non_admins: false,
         };
         assert!(valid.validate().is_ok());
 
@@ -756,10 +859,62 @@ mod tests {
         };
         assert!(invalid_retention.validate().is_err());
 
+        let invalid_audit_retention = UpdateSecurityPolicyRequest {
+            audit_retention_days: 30,
+            ..valid.clone()
+        };
+        assert!(invalid_audit_retention.validate().is_err());
+
+        let empty_protocols = UpdateSecurityPolicyRequest {
+            allowed_protocols: vec![],
+            ..valid.clone()
+        };
+        assert!(empty_protocols.validate().is_err());
+
+        let unknown_protocol = UpdateSecurityPolicyRequest {
+            allowed_protocols: vec!["ftp".into()],
+            ..valid.clone()
+        };
+        assert!(unknown_protocol.validate().is_err());
+
         let invalid_density = UpdateSecurityPolicyRequest {
             watermark_density: "ultra".into(),
             ..valid
         };
         assert!(invalid_density.validate().is_err());
+    }
+
+    #[test]
+    fn normalizes_protocols_and_groups() {
+        let protos = normalize_allowed_protocols(&[
+            " SSH ".into(),
+            "rdp".into(),
+            "VNC".into(),
+            "ssh".into(),
+        ])
+        .expect("should normalize valid protocols");
+        assert_eq!(protos, vec!["ssh", "rdp", "vnc"]);
+
+        let groups = normalize_group_names(&[
+            " Bastion-Auditors ".into(),
+            "AUDITORS".into(),
+            "".into(),
+            "auditors".into(),
+        ])
+        .expect("should normalize group names");
+        assert_eq!(groups, vec!["bastion-auditors", "auditors"]);
+    }
+
+    #[test]
+    fn validates_template_against_dynamic_allowed_protocols() {
+        let tpl = UpsertTemplateRequest {
+            name: "VNC Console".into(),
+            description: "".into(),
+            protocol: "vnc".into(),
+            parameters: HashMap::new(),
+            attributes: HashMap::new(),
+        };
+        assert!(tpl.validate(&["ssh".into(), "rdp".into()]).is_err());
+        assert!(tpl.validate(&["ssh".into(), "rdp".into(), "vnc".into()]).is_ok());
     }
 }

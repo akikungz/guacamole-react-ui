@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { exchangeOidcTicket } from '../api/customApi'
 import { authenticate, revalidateToken, revokeSession } from '../api/endpoints'
 import { configureHttp, GuacamoleApiError } from '../api/http'
 import type { AuthResult } from '../api/types'
@@ -23,6 +24,7 @@ export interface AuthContextValue {
   sharedSessionPendingRedirect: boolean
   clearSharedSessionRedirect: () => void
   login: (fields: Record<string, string>) => Promise<AuthResult>
+  completeSsoLogin: (ticket: string) => Promise<AuthResult>
   logout: () => Promise<void>
 }
 
@@ -183,6 +185,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyAuth, queryClient],
   )
 
+  const completeSsoLogin = useCallback(
+    async (ticket: string) => {
+      const previous = tokenRef.current
+      const result = await exchangeOidcTicket(ticket)
+      if (previous && previous !== result.authToken) revokeSession(previous).catch(() => {})
+      setSignOutReason(null)
+      setSharedSessionPendingRedirect(false)
+      queryClient.clear()
+      applyAuth(result)
+      return result
+    },
+    [applyAuth, queryClient],
+  )
+
   const logout = useCallback(async () => {
     const token = tokenRef.current
     applyAuth(null)
@@ -200,9 +216,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sharedSessionPendingRedirect,
       clearSharedSessionRedirect,
       login,
+      completeSsoLogin,
       logout,
     }),
-    [status, auth, signOutReason, sharedSessionPendingRedirect, clearSharedSessionRedirect, login, logout],
+    [status, auth, signOutReason, sharedSessionPendingRedirect, clearSharedSessionRedirect, login, completeSsoLogin, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

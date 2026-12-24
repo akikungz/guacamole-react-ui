@@ -45,7 +45,6 @@ import { SchemaForm } from '../../components/SchemaForm'
 import { flattenGroupOptions } from '../../lib/adminHelpers'
 import { useBranding } from '../../lib/branding'
 import {
-  ALLOWED_PROTOCOLS,
   enforceDefaultRecording,
   ESSENTIAL_FIELD_KEYS,
   filterSchemaForms,
@@ -54,12 +53,16 @@ import {
   sanitizeProtocolParams,
   stripRecordingParams,
 } from '../../lib/connectionPolicy'
+import { useSecurityPolicy } from '../../lib/securityPolicy'
 import { getTemplateById } from '../../lib/connectionTemplates'
 import { formatDateTime, formatDuration, protocolLabel } from '../../lib/format'
 
 const DEFAULT_PORTS: Record<string, string> = {
   ssh: '22',
   rdp: '3389',
+  vnc: '5900',
+  telnet: '23',
+  kubernetes: '6443',
 }
 
 export function ManageConnectionPage() {
@@ -68,6 +71,7 @@ export function ManageConnectionPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const branding = useBranding()
+  const securityPolicy = useSecurityPolicy()
 
   const isNew = !id || id === 'new'
   const cloneId = isNew ? searchParams.get('clone') : null
@@ -81,7 +85,7 @@ export function ManageConnectionPage() {
     [templateId],
   )
 
-  const initialProto = initialTemplate?.protocol ?? 'ssh'
+  const initialProto = initialTemplate?.protocol ?? securityPolicy.allowedProtocols[0] ?? 'ssh'
 
   const [name, setName] = useState(() => (initialTemplate ? `${initialTemplate.name} 1` : ''))
   const [parentIdentifier, setParentIdentifier] = useState(defaultParent)
@@ -204,11 +208,11 @@ export function ManageConnectionPage() {
   const activeProtocolInfo = protocols[protocol]
   const protocolKeys = useMemo(() => {
     const keys = Object.keys(protocols)
-    const allowed = [...ALLOWED_PROTOCOLS]
+    const allowed = [...securityPolicy.allowedProtocols]
     if (keys.length === 0) return allowed
     const filtered = allowed.filter((p) => keys.includes(p))
     return filtered.length > 0 ? filtered : allowed
-  }, [protocols])
+  }, [protocols, securityPolicy.allowedProtocols])
 
   // Optional advanced schema forms (strictly excluding recording, typescript, WoL, and already-shown basic fields).
   const advancedForms = useMemo(() => {
@@ -272,7 +276,7 @@ export function ManageConnectionPage() {
   }
 
   const handleProtocolChange = (nextProto: string) => {
-    if (!isAllowedProtocol(nextProto)) return
+    if (!isAllowedProtocol(nextProto, securityPolicy.allowedProtocols)) return
     const prevDefaultPort = DEFAULT_PORTS[protocol]
     setProtocol(nextProto)
     if (credMode === 'shared' && selectedCredentialId) {

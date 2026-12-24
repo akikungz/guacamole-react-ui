@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
   CustomApiError,
+  fetchCustomApiCapabilities,
   fetchRecordingStorage,
   purgeExpiredRecordings,
 } from '../../api/customApi'
@@ -17,10 +18,12 @@ import {
   RefreshIcon,
   ShieldIcon,
   TrashIcon,
+  UsersIcon,
 } from '../../components/Icons'
 import { SessionWatermark } from '../../components/SessionWatermark'
 import {
   DEFAULT_RECORDING_PATH,
+  PROTOCOL_CATALOG,
 } from '../../lib/connectionPolicy'
 import {
   resetSecurityPolicy,
@@ -57,6 +60,24 @@ const RETENTION_PRESETS = [
   { value: 365, label: '365d' },
 ]
 
+const AUDIT_RETENTION_PRESETS = [
+  { value: 90, label: '90d' },
+  { value: 180, label: '180d' },
+  { value: 365, label: '1y' },
+  { value: 730, label: '2y' },
+  { value: 1825, label: '5y' },
+  { value: 3650, label: '10y' },
+]
+
+function parseGroupListInput(text: string): string[] {
+  const out: string[] = []
+  for (const raw of text.split(',')) {
+    const val = raw.trim().toLowerCase()
+    if (val && !out.includes(val)) out.push(val)
+  }
+  return out
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -80,6 +101,20 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
   const [purging, setPurging] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [auditorGroupsText, setAuditorGroupsText] = useState(() => policy.auditorGroups.join(', '))
+  const [socGroupsText, setSocGroupsText] = useState(() => policy.socOperatorGroups.join(', '))
+  const [groupsDirty, setGroupsDirty] = useState(false)
+
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    enabled: isAdmin,
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  const effectiveAuditorGroupsText = groupsDirty ? auditorGroupsText : policy.auditorGroups.join(', ')
+  const effectiveSocGroupsText = groupsDirty ? socGroupsText : policy.socOperatorGroups.join(', ')
 
   const storageQuery = useQuery({
     queryKey: ['recording-storage'],
@@ -104,18 +139,45 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     applyDraft({ watermarkText: next.slice(0, 200) })
   }
 
+  const toggleProtocol = (protoId: string) => {
+    if (isReadOnlyApi) return
+    const exists = policy.allowedProtocols.includes(protoId)
+    if (exists && policy.allowedProtocols.length <= 1) {
+      setNotice({
+        type: 'err',
+        text: 'At least one protocol must remain enabled.',
+      })
+      return
+    }
+    const next = exists
+      ? policy.allowedProtocols.filter((p) => p !== protoId)
+      : [...policy.allowedProtocols, protoId]
+    applyDraft({ allowedProtocols: next })
+  }
+
   const handleSave = async () => {
     setSaving(true)
     setNotice(null)
     try {
-      await saveSecurityPolicyToServer()
+      const nextAuditorGroups = parseGroupListInput(effectiveAuditorGroupsText)
+      const nextSocGroups = parseGroupListInput(effectiveSocGroupsText)
+      const saved = await saveSecurityPolicyToServer({
+        ...policy,
+        auditorGroups: nextAuditorGroups,
+        socOperatorGroups: nextSocGroups,
+      })
+      setAuditorGroupsText(saved.auditorGroups.join(', '))
+      setSocGroupsText(saved.socOperatorGroups.join(', '))
+      setGroupsDirty(false)
       setDirty(false)
       void qc.invalidateQueries({ queryKey: ['recording-storage'] })
+      void qc.invalidateQueries({ queryKey: ['identity-status'] })
+      void qc.invalidateQueries({ queryKey: ['custom-api-capabilities'] })
       setNotice({
         type: 'ok',
         text:
           meta.source === 'api'
-            ? 'Saved organization security & watermark policy to PostgreSQL.'
+            ? 'Saved organization security, protocol, RBAC, and retention policy to PostgreSQL.'
             : 'Security policy saved locally.',
       })
     } catch (err) {
@@ -169,9 +231,13 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
     setSaving(true)
     setNotice(null)
     try {
-      await resetSecurityPolicy()
+      const reset = await resetSecurityPolicy()
+      setAuditorGroupsText(reset.auditorGroups.join(', '))
+      setSocGroupsText(reset.socOperatorGroups.join(', '))
+      setGroupsDirty(false)
       setDirty(false)
       void qc.invalidateQueries({ queryKey: ['recording-storage'] })
+      void qc.invalidateQueries({ queryKey: ['identity-status'] })
       setNotice({ type: 'ok', text: 'Restored default security & watermark policy.' })
     } catch (err) {
       setNotice({
@@ -237,6 +303,16 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
       {isReadOnlyApi && (
         <div className="rounded-lg bg-ink-850 px-4 py-3 text-xs text-ink-300 border hairline">
           Security and watermark policies are managed by System Administrators.
+        </div>
+      )}
+
+      {isAdmin && capsQuery.data?.vaultKeyExplicit === false && (
+        <div className="flex items-start gap-2.5 rounded-lg bg-amber-950/60 px-4 py-3 text-xs text-amber-200 ring-1 ring-inset ring-amber-500/35">
+          <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div>
+            <strong className="font-semibold">CREDENTIAL_VAULT_KEY is not explicitly set.</strong>{' '}
+            Encrypted secrets (Shared Accounts, Identity Provider secrets, and Log Sink secrets) currently derive their key from <code className="font-mono">DATABASE_URL</code>. Set an explicit <code className="font-mono">CREDENTIAL_VAULT_KEY</code> before rotating <code className="font-mono">POSTGRES_PASSWORD</code>.
+          </div>
         </div>
       )}
 
@@ -707,6 +783,172 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
                 </div>
                 <div className="mt-0.5 text-[0.6875rem] text-ink-400">
                   Prompts users to record a ticket number and justification into the Audit Log before launching any remote target.
+                </div>
+              </div>
+            </label>
+          </section>
+
+          {/* Allowed Remote Protocols */}
+          <section className="surface p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldIcon className="w-4 h-4 text-avocado-400" />
+                <h3 className="eyebrow">Allowed Remote Protocols</h3>
+              </div>
+              <span className="font-mono text-[0.6875rem] text-ink-400">
+                {policy.allowedProtocols.length} enabled
+              </span>
+            </div>
+            <p className="text-xs text-ink-400">
+              Control which protocols may be created, edited, or imported across connections and templates. At least one protocol must stay enabled. Changes apply immediately on save across all replicas.
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {PROTOCOL_CATALOG.map((item) => {
+                const enabled = policy.allowedProtocols.includes(item.id)
+                const isLast = enabled && policy.allowedProtocols.length <= 1
+                return (
+                  <label
+                    key={item.id}
+                    className={clsx(
+                      'flex items-start gap-3 rounded-lg p-3 border transition-colors cursor-pointer',
+                      enabled
+                        ? 'bg-avocado-500/10 border-avocado-500/35'
+                        : 'bg-ink-950/60 hairline hover:bg-ink-900/60',
+                      isLast && 'opacity-80',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      disabled={isLast}
+                      onChange={() => toggleProtocol(item.id)}
+                      className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink-100">{item.label}</span>
+                        <span className="font-mono text-[0.65rem] text-ink-500">:{item.defaultPort}</span>
+                      </div>
+                      <p className="mt-0.5 text-[0.6875rem] text-ink-400 leading-snug">
+                        {item.description}
+                      </p>
+                      {item.warning && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-amber-950/70 px-1.5 py-0.5 text-[0.625rem] text-amber-300 ring-1 ring-inset ring-amber-500/30">
+                          <AlertTriangleIcon className="w-3 h-3 shrink-0" />
+                          <span>{item.warning}</span>
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+          </section>
+
+          {/* Audit Retention, RBAC Groups & SSO Enforcement */}
+          <section className="surface p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <UsersIcon className="w-4 h-4 text-avocado-400" />
+              <h3 className="eyebrow">Audit Retention, RBAC Role Groups &amp; SSO Enforcement</h3>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-300">
+                  Audit log retention window (compliance floor: 90 days)
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={90}
+                    max={3650}
+                    value={policy.auditRetentionDays}
+                    onChange={(e) =>
+                      applyDraft({
+                        auditRetentionDays: Math.max(90, Math.min(3650, Number(e.target.value) || 90)),
+                      })
+                    }
+                    aria-label="Audit log retention days"
+                    className="field w-20 py-1 px-2 text-right font-mono text-xs"
+                  />
+                  <span className="text-xs text-ink-400">days</span>
+                </div>
+              </div>
+              <div className="grid grid-cols-6 gap-1 rounded-lg bg-ink-950/70 p-1 border hairline">
+                {AUDIT_RETENTION_PRESETS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => applyDraft({ auditRetentionDays: opt.value })}
+                    className={clsx(
+                      'rounded-md py-1.5 font-mono text-[0.6875rem] font-medium transition-colors',
+                      policy.auditRetentionDays === opt.value
+                        ? 'bg-ink-800 text-avocado-300 ring-1 ring-white/10'
+                        : 'text-ink-400 hover:text-ink-200',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-1">
+              <div>
+                <label htmlFor="rbac-auditor-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  Auditor Role Groups (comma-separated)
+                </label>
+                <input
+                  id="rbac-auditor-groups"
+                  type="text"
+                  value={effectiveAuditorGroupsText}
+                  onChange={(e) => {
+                    setAuditorGroupsText(e.target.value)
+                    setGroupsDirty(true)
+                    setDirty(true)
+                  }}
+                  placeholder="bastion-auditors, auditors"
+                  className="field py-2 text-xs font-mono"
+                />
+                <p className="mt-1 text-[0.65rem] text-ink-500">
+                  Read-only access to Audit Log, Session History &amp; Recordings.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="rbac-soc-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
+                  SOC Operator Groups (comma-separated)
+                </label>
+                <input
+                  id="rbac-soc-groups"
+                  type="text"
+                  value={effectiveSocGroupsText}
+                  onChange={(e) => {
+                    setSocGroupsText(e.target.value)
+                    setGroupsDirty(true)
+                    setDirty(true)
+                  }}
+                  placeholder="bastion-soc, soc-operators"
+                  className="field py-2 text-xs font-mono"
+                />
+                <p className="mt-1 text-[0.65rem] text-ink-500">
+                  Includes live session monitoring &amp; force disconnect rights.
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-start gap-3 rounded-lg bg-ink-950/60 p-3 border hairline cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policy.enforceSsoForNonAdmins}
+                onChange={(e) => applyDraft({ enforceSsoForNonAdmins: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
+              />
+              <div>
+                <div className="text-xs font-medium text-ink-100">
+                  Enforce SSO (LDAP / OIDC) for non-admin users
+                </div>
+                <div className="mt-0.5 text-[0.6875rem] text-ink-400">
+                  Blocks local Guacamole password sign-in for standard users while keeping system administrators (<code className="font-mono">ADMINISTER</code>) available for break-glass recovery.
                 </div>
               </div>
             </label>

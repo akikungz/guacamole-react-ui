@@ -193,12 +193,23 @@ pub async fn verify_token_str(state: &AppState, token: &str) -> Result<Authentic
         fetch_user_effective_groups(&state.db, &username).await
     };
 
+    let (auditor_groups, soc_operator_groups) = match state.get_security_policy().await {
+        Ok(policy) => (policy.auditor_groups, policy.soc_operator_groups),
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to load dynamic RBAC groups from policy; falling back to config defaults");
+            (
+                state.config.auditor_groups.clone(),
+                state.config.soc_operator_groups.clone(),
+            )
+        }
+    };
+
     let in_auditor_group = groups
         .iter()
-        .any(|g| state.config.auditor_groups.iter().any(|ag| g.eq_ignore_ascii_case(ag)));
+        .any(|g| auditor_groups.iter().any(|ag| g.eq_ignore_ascii_case(ag)));
     let in_soc_group = groups
         .iter()
-        .any(|g| state.config.soc_operator_groups.iter().any(|sg| g.eq_ignore_ascii_case(sg)));
+        .any(|g| soc_operator_groups.iter().any(|sg| g.eq_ignore_ascii_case(sg)));
     let is_soc_operator = is_admin || in_soc_group;
     let is_auditor = is_admin || in_auditor_group || in_soc_group;
 

@@ -30,6 +30,16 @@ export interface SecurityPolicy {
   requireAccessReason: boolean
   /** Auto-purge session recording files older than N days (0 = keep forever). */
   recordingRetentionDays: number
+  /** Protocols enabled for connections & templates (min 1). */
+  allowedProtocols: string[]
+  /** Audit log retention window in days (min 90, max 3650). */
+  auditRetentionDays: number
+  /** Guacamole groups granted Auditor role. */
+  auditorGroups: string[]
+  /** Guacamole groups granted SOC Operator role. */
+  socOperatorGroups: string[]
+  /** Restrict non-admin accounts to SSO (LDAP/OIDC) only. */
+  enforceSsoForNonAdmins: boolean
 }
 
 export interface SecurityPolicyMeta {
@@ -54,6 +64,11 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   idleTimeoutMinutes: 30,
   requireAccessReason: true,
   recordingRetentionDays: 90,
+  allowedProtocols: ['ssh', 'rdp'],
+  auditRetentionDays: 365,
+  auditorGroups: ['bastion-auditors', 'auditors'],
+  socOperatorGroups: ['bastion-soc', 'soc-operators'],
+  enforceSsoForNonAdmins: false,
 }
 
 export const WATERMARK_TOKENS = [
@@ -86,11 +101,28 @@ function emit() {
   listeners.forEach((l) => l())
 }
 
+function normalizeStringList(raw: unknown, fallback: string[], lowercase = true): string[] {
+  if (!Array.isArray(raw)) return [...fallback]
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const val = lowercase ? item.trim().toLowerCase() : item.trim()
+    if (val && !out.includes(val)) out.push(val)
+  }
+  return out
+}
+
 function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
   const opacity = Number(raw.watermarkOpacity)
   const angle = Number(raw.watermarkAngle)
   const timeout = Number(raw.idleTimeoutMinutes)
   const retention = Number(raw.recordingRetentionDays)
+  const auditRetention = Number(raw.auditRetentionDays)
+  const protocols = normalizeStringList(
+    raw.allowedProtocols,
+    DEFAULT_SECURITY_POLICY.allowedProtocols,
+    true,
+  )
   return {
     watermarkEnabled: raw.watermarkEnabled ?? DEFAULT_SECURITY_POLICY.watermarkEnabled,
     watermarkText: raw.watermarkText ?? DEFAULT_SECURITY_POLICY.watermarkText,
@@ -124,6 +156,22 @@ function normalize(raw: Partial<SecurityPolicy>): SecurityPolicy {
     recordingRetentionDays: Number.isFinite(retention)
       ? Math.min(3650, Math.max(0, Math.round(retention)))
       : DEFAULT_SECURITY_POLICY.recordingRetentionDays,
+    allowedProtocols: protocols.length > 0 ? protocols : [...DEFAULT_SECURITY_POLICY.allowedProtocols],
+    auditRetentionDays: Number.isFinite(auditRetention)
+      ? Math.min(3650, Math.max(90, Math.round(auditRetention)))
+      : DEFAULT_SECURITY_POLICY.auditRetentionDays,
+    auditorGroups: normalizeStringList(
+      raw.auditorGroups,
+      DEFAULT_SECURITY_POLICY.auditorGroups,
+      true,
+    ),
+    socOperatorGroups: normalizeStringList(
+      raw.socOperatorGroups,
+      DEFAULT_SECURITY_POLICY.socOperatorGroups,
+      true,
+    ),
+    enforceSsoForNonAdmins:
+      raw.enforceSsoForNonAdmins ?? DEFAULT_SECURITY_POLICY.enforceSsoForNonAdmins,
   }
 }
 

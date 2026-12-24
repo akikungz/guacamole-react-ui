@@ -97,7 +97,8 @@ pub async fn create_template(
     TemplateEditorUser(user): TemplateEditorUser,
     Json(payload): Json<UpsertTemplateRequest>,
 ) -> ApiResult<(StatusCode, Json<TemplateResponse>)> {
-    payload.validate()?;
+    let policy = state.get_security_policy().await?;
+    payload.validate(&policy.allowed_protocols)?;
 
     let id = format!("tpl-{}", Uuid::new_v4());
     let params_json = serde_json::to_value(&payload.parameters).unwrap_or(Value::Object(Default::default()));
@@ -148,7 +149,8 @@ pub async fn update_template(
     Path(id): Path<String>,
     Json(payload): Json<UpsertTemplateRequest>,
 ) -> ApiResult<Json<TemplateResponse>> {
-    payload.validate()?;
+    let policy = state.get_security_policy().await?;
+    payload.validate(&policy.allowed_protocols)?;
 
     let params_json = serde_json::to_value(&payload.parameters).unwrap_or(Value::Object(Default::default()));
     let attrs_json = serde_json::to_value(&payload.attributes).unwrap_or(Value::Object(Default::default()));
@@ -245,8 +247,9 @@ pub async fn import_templates(
             "Cannot import more than 200 templates at once.".into(),
         ));
     }
+    let policy = state.get_security_policy().await?;
     for item in &items {
-        item.validate()?;
+        item.validate(&policy.allowed_protocols)?;
     }
 
     let mut tx = state.db.begin().await?;

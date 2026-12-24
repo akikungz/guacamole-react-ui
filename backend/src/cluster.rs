@@ -93,10 +93,18 @@ pub enum ControlMessage {
         username: String,
     },
     Evict(String),
+    PolicyInvalidate,
+    SinksInvalidate,
 }
 
-/// Parse a `pg_notify` control payload (`kill:<sid>`, `evict:<token_hash>`, `touch:<token_hash>:<username>`).
+/// Parse a `pg_notify` control payload (`kill:<sid>`, `evict:<token_hash>`, `touch:<token_hash>:<username>`,
+/// `policy_invalidate`, `sinks_invalidate`).
 pub fn parse_control_notification(payload: &str) -> Option<ControlMessage> {
+    match payload.trim() {
+        "policy_invalidate" => return Some(ControlMessage::PolicyInvalidate),
+        "sinks_invalidate" => return Some(ControlMessage::SinksInvalidate),
+        _ => {}
+    }
     let mut parts = payload.splitn(3, ':');
     let kind = parts.next()?;
     match kind {
@@ -286,6 +294,28 @@ pub async fn broadcast_token_evict(state: &AppState, token_hash: &str) {
     }
 }
 
+pub async fn broadcast_policy_invalidate(state: &AppState) {
+    if let Err(err) = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(TUNNEL_CONTROL_CHANNEL)
+        .bind("policy_invalidate")
+        .execute(&state.db)
+        .await
+    {
+        tracing::warn!(error = %err, "Failed to broadcast security policy invalidation notification");
+    }
+}
+
+pub async fn broadcast_sinks_invalidate(state: &AppState) {
+    if let Err(err) = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(TUNNEL_CONTROL_CHANNEL)
+        .bind("sinks_invalidate")
+        .execute(&state.db)
+        .await
+    {
+        tracing::warn!(error = %err, "Failed to broadcast log sinks invalidation notification");
+    }
+}
+
 pub async fn list_cluster_active_tunnels(state: &AppState) -> Vec<ActiveTunnelRecord> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
@@ -381,6 +411,12 @@ async fn run_control_listener(state: &AppState) -> Result<(), sqlx::Error> {
             ControlMessage::Evict(token_hash) => {
                 let mut cache = state.auth_cache.write().await;
                 cache.remove(&token_hash);
+            }
+            ControlMessage::PolicyInvalidate => {
+                state.invalidate_policy_cache().await;
+            }
+            ControlMessage::SinksInvalidate => {
+                state.invalidate_sinks_cache().await;
             }
         }
     }
@@ -504,6 +540,14 @@ mod tests {
                 token_hash: "abc123".into(),
                 username: String::new(),
             })
+        );
+        assert_eq!(
+            parse_control_notification("policy_invalidate"),
+            Some(ControlMessage::PolicyInvalidate)
+        );
+        assert_eq!(
+            parse_control_notification("sinks_invalidate"),
+            Some(ControlMessage::SinksInvalidate)
         );
     }
 

@@ -12,7 +12,13 @@ use sqlx::{FromRow, PgPool};
 use tokio::sync::{Mutex, Notify, RwLock};
 use uuid::Uuid;
 
-use crate::{auth::AuthenticatedUser, config::Config, error::ApiResult};
+use crate::{
+    auth::AuthenticatedUser,
+    config::Config,
+    error::ApiResult,
+    models::default_allowed_protocols,
+    routes::log_sinks::CachedLogSink,
+};
 
 pub fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -27,11 +33,16 @@ pub struct CachedAuth {
     pub expires_at: Instant,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SecurityPolicySnapshot {
     pub enforce_recording: bool,
     pub idle_timeout_minutes: i16,
     pub require_access_reason: bool,
+    pub allowed_protocols: Vec<String>,
+    pub audit_retention_days: i16,
+    pub auditor_groups: Vec<String>,
+    pub soc_operator_groups: Vec<String>,
+    pub enforce_sso_for_non_admins: bool,
 }
 
 #[derive(FromRow)]
@@ -39,6 +50,11 @@ struct PolicyRow {
     enforce_recording: bool,
     idle_timeout_minutes: i16,
     require_access_reason: bool,
+    allowed_protocols: Vec<String>,
+    audit_retention_days: i16,
+    auditor_groups: Vec<String>,
+    soc_operator_groups: Vec<String>,
+    enforce_sso_for_non_admins: bool,
 }
 
 pub struct ActiveTunnelTracker {
@@ -122,6 +138,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub auth_cache: Arc<RwLock<HashMap<String, CachedAuth>>>,
     pub policy_cache: Arc<RwLock<Option<(SecurityPolicySnapshot, Instant)>>>,
+    pub sinks_cache: Arc<RwLock<Option<(Vec<CachedLogSink>, Instant)>>>,
     pub active_tunnels: Arc<RwLock<HashMap<String, Arc<ActiveTunnelTracker>>>>,
 }
 
@@ -150,6 +167,7 @@ impl AppState {
             config: Arc::new(config),
             auth_cache: Arc::new(RwLock::new(HashMap::new())),
             policy_cache: Arc::new(RwLock::new(None)),
+            sinks_cache: Arc::new(RwLock::new(None)),
             active_tunnels: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -161,14 +179,16 @@ impl AppState {
             let guard = self.policy_cache.read().await;
             if let Some((snap, expires_at)) = &*guard {
                 if *expires_at > now {
-                    return Ok(*snap);
+                    return Ok(snap.clone());
                 }
             }
         }
 
         let row: Option<PolicyRow> = sqlx::query_as(
             r#"
-            SELECT enforce_recording, idle_timeout_minutes, require_access_reason
+            SELECT enforce_recording, idle_timeout_minutes, require_access_reason,
+                   allowed_protocols, audit_retention_days, auditor_groups,
+                   soc_operator_groups, enforce_sso_for_non_admins
             FROM guac_ui_security_policy
             WHERE id = 1
             "#,
@@ -181,21 +201,45 @@ impl AppState {
                 enforce_recording: r.enforce_recording,
                 idle_timeout_minutes: r.idle_timeout_minutes,
                 require_access_reason: r.require_access_reason,
+                allowed_protocols: if r.allowed_protocols.is_empty() {
+                    default_allowed_protocols()
+                } else {
+                    r.allowed_protocols
+                },
+                audit_retention_days: r.audit_retention_days.max(90),
+                auditor_groups: r.auditor_groups,
+                soc_operator_groups: r.soc_operator_groups,
+                enforce_sso_for_non_admins: r.enforce_sso_for_non_admins,
             },
             None => SecurityPolicySnapshot {
                 enforce_recording: true,
                 idle_timeout_minutes: 30,
                 require_access_reason: true,
+                allowed_protocols: default_allowed_protocols(),
+                audit_retention_days: self.config.audit_retention_days.max(90) as i16,
+                auditor_groups: self.config.auditor_groups.clone(),
+                soc_operator_groups: self.config.soc_operator_groups.clone(),
+                enforce_sso_for_non_admins: false,
             },
         };
 
         let mut guard = self.policy_cache.write().await;
-        *guard = Some((snap, now + Duration::from_secs(10)));
+        *guard = Some((snap.clone(), now + Duration::from_secs(10)));
         Ok(snap)
     }
 
     pub async fn invalidate_policy_cache(&self) {
-        let mut guard = self.policy_cache.write().await;
+        {
+            let mut guard = self.policy_cache.write().await;
+            *guard = None;
+        }
+        // Clear auth cache so RBAC group changes take effect immediately.
+        let mut auth = self.auth_cache.write().await;
+        auth.clear();
+    }
+
+    pub async fn invalidate_sinks_cache(&self) {
+        let mut guard = self.sinks_cache.write().await;
         *guard = None;
     }
 

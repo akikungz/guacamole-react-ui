@@ -91,6 +91,7 @@ export interface CustomApiCapabilities {
   canManageTemplates: boolean
   isAnonymous?: boolean
   groups?: string[]
+  vaultKeyExplicit?: boolean | null
 }
 
 export function fetchCustomApiCapabilities(): Promise<CustomApiCapabilities> {
@@ -386,7 +387,7 @@ export function isCredentialCompatibleWithProtocol(
 ): boolean {
   const proto = protocol.trim().toLowerCase()
   if (credential.authType === 'ssh-key') return proto === 'ssh'
-  return proto === 'ssh' || proto === 'rdp'
+  return proto === 'ssh' || proto === 'rdp' || proto === 'vnc' || proto === 'telnet'
 }
 
 export function formatCredentialSummary(cred: Pick<SharedCredential, 'username' | 'domain' | 'authType'>): string {
@@ -505,6 +506,7 @@ export interface IdentityProvider {
   description: string
   config: IdentityProviderConfig
   hasSecret: boolean
+  syncIntervalMinutes: number
   lastSyncAt: string | null
   lastSyncStatus: string | null
   lastSyncSummary: string
@@ -524,6 +526,7 @@ export interface UpsertIdentityProviderInput {
   config: IdentityProviderConfig
   secret?: string
   clearSecret?: boolean
+  syncIntervalMinutes?: number
 }
 
 export interface IdentityStatus {
@@ -626,4 +629,115 @@ export function purgeExpiredRecordings(retentionDays?: number): Promise<PurgeRec
     method: 'POST',
     json: retentionDays !== undefined ? { retentionDays } : {},
   })
+}
+
+// ---- Log Forwarding / SIEM Sinks (Webhook & Syslog) -------------------------
+
+export type LogSinkType = 'webhook' | 'syslog'
+export type SyslogTransport = 'udp' | 'tcp'
+export type SyslogFormat = 'rfc5424' | 'json' | 'cef'
+
+export interface LogSinkConfig {
+  url?: string
+  authHeaderName?: string
+  hmacHeader?: string
+  customHeaders?: Record<string, string>
+  timeoutSecs?: number
+  host?: string
+  port?: number | null
+  transport?: SyslogTransport | string
+  format?: SyslogFormat | string
+  hostname?: string
+  appName?: string
+}
+
+export interface LogSink {
+  id: string
+  name: string
+  sinkType: LogSinkType
+  enabled: boolean
+  description: string
+  config: LogSinkConfig
+  hasSecret: boolean
+  eventFilter: string[]
+  lastDeliveryAt: string | null
+  lastDeliveryStatus: string | null
+  lastDeliveryError: string
+  deliveredCount: number
+  failedCount: number
+  createdBy?: string | null
+  updatedBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UpsertLogSinkInput {
+  name: string
+  sinkType: LogSinkType
+  enabled: boolean
+  description: string
+  config: LogSinkConfig
+  secret?: string
+  clearSecret?: boolean
+  eventFilter: string[]
+}
+
+export interface LogSinkTestResult {
+  ok: boolean
+  message: string
+}
+
+export function fetchLogSinks(): Promise<LogSink[]> {
+  return customRequest<LogSink[]>('log-sinks')
+}
+
+export function postLogSink(input: UpsertLogSinkInput): Promise<LogSink> {
+  return customRequest<LogSink>('log-sinks', { method: 'POST', json: input })
+}
+
+export function putLogSink(id: string, input: UpsertLogSinkInput): Promise<LogSink> {
+  return customRequest<LogSink>(`log-sinks/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteLogSink(id: string): Promise<void> {
+  return customRequest<void>(`log-sinks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function testLogSink(id: string): Promise<LogSinkTestResult> {
+  return customRequest<LogSinkTestResult>(`log-sinks/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+  })
+}
+
+// ---- Public Auth Providers & OIDC SSO ---------------------------------------
+
+export interface PublicAuthProvider {
+  id: string
+  name: string
+}
+
+export interface PublicAuthProvidersResponse {
+  hasLdap: boolean
+  enforceSsoForNonAdmins: boolean
+  oidcProviders: PublicAuthProvider[]
+}
+
+export function fetchAuthProviders(): Promise<PublicAuthProvidersResponse> {
+  return customRequest<PublicAuthProvidersResponse>('auth/providers', { auth: false })
+}
+
+export function exchangeOidcTicket(ticket: string): Promise<import('./types').AuthResult> {
+  return customRequest<import('./types').AuthResult>('auth/oidc/exchange', {
+    method: 'POST',
+    auth: false,
+    json: { ticket },
+  })
+}
+
+export function oidcLoginUrl(providerId: string, returnTo?: string): string {
+  const qs = returnTo ? `?from=${encodeURIComponent(returnTo)}` : ''
+  return customApiUrl(`auth/oidc/${encodeURIComponent(providerId)}/login${qs}`)
 }
