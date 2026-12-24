@@ -113,6 +113,6 @@ Simulate a node crash with `docker stop <node-name>` (keep at least 2 of 3 serve
 
 ## Documentation
 
-- [`../docs/DEPLOYMENT-GUIDE.md`](../docs/DEPLOYMENT-GUIDE.md) — Complete hands-on deployment & capacity sizing guide (Docker Compose, GHCR, CasaOS, K8s Dev/Prod/HA) with pre-deployment checklists, Day-1 Admin UI onboarding, and CPU/RAM/Disk/Network sizing by users & concurrent connections.
+- [`../docs/DEPLOYMENT-GUIDE.md`](../docs/DEPLOYMENT-GUIDE.md) — Complete hands-on deployment & capacity sizing guide (Docker Compose Build/GHCR, Kubernetes Dev/Prod/HA) with pre-deployment checklists, Day-1 Admin UI onboarding, and CPU/RAM/Disk/Network sizing by users & concurrent connections.
 - [`HA-FAILOVER-TUNING.md`](HA-FAILOVER-TUNING.md) — HA architecture diagram, failover latency anatomy, CNPG/PostgreSQL/Nginx/Rust tuning presets, measured 3-node `k3d` benchmarks (`~2.6s` switchover, `4s` graceful node stop), and failover testing playbook.
 - [`OPERATIONS.md`](OPERATIONS.md) — Day-2 production runbook covering pre-flight checklist, Barman/S3 backups & PITR, secrets rotation, zero-downtime upgrades, health endpoints, and troubleshooting.

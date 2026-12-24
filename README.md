@@ -116,7 +116,7 @@ Authentication validates the caller's existing `Guacamole-Token` header directly
 
 ## Quick Start (End-to-End Docker Stack)
 
-> For full pre-deployment checklists, step-by-step instructions across all 6 deployment modes (Docker Compose, GHCR, CasaOS, K8s Dev/Prod/HA), Day-1 Admin UI setup, and user/connection capacity sizing, see [`docs/DEPLOYMENT-GUIDE.md`](docs/DEPLOYMENT-GUIDE.md).
+> For full pre-deployment checklists, step-by-step instructions across all 5 deployment modes (Docker Compose Build/GHCR, Kubernetes Dev/Prod/HA), Day-1 Admin UI setup, and user/connection capacity sizing, see [`docs/DEPLOYMENT-GUIDE.md`](docs/DEPLOYMENT-GUIDE.md).
 
 The included `docker-compose.yml` spins up PostgreSQL (auto-initialized), `guacd` (non-root `1001:1001` recordings), Apache Guacamole 1.6.0 (internal networks only), the Rust `custom-api` bastion gateway, and the React UI behind nginx (`:8080`):
 
