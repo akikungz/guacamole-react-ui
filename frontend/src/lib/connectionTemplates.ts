@@ -22,8 +22,6 @@ export interface ConnectionTemplate {
   updatedAt: number
 }
 
-const STORAGE_KEY = 'GUAC_REACT_CONNECTION_TEMPLATES'
-
 export const BUILTIN_TEMPLATES: ConnectionTemplate[] = [
   {
     id: 'builtin-ssh-sftp',
@@ -76,7 +74,7 @@ export function stripSecretParams(params: Record<string, string>): Record<string
 }
 
 const listeners = new Set<() => void>()
-let cachedCustom: ConnectionTemplate[] | null = null
+let cachedCustom: ConnectionTemplate[] = []
 let cachedAll: ConnectionTemplate[] | null = null
 let apiConnected = false
 
@@ -85,25 +83,12 @@ function emit() {
 }
 
 function readCustom(): ConnectionTemplate[] {
-  if (cachedCustom) return cachedCustom
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    cachedCustom = Array.isArray(parsed) ? (parsed as ConnectionTemplate[]) : []
-  } catch {
-    cachedCustom = []
-  }
   return cachedCustom
 }
 
 function writeCustom(list: ConnectionTemplate[]) {
   cachedCustom = list
   cachedAll = null
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
-  } catch {
-    /* storage unavailable */
-  }
   emit()
 }
 
@@ -140,7 +125,7 @@ export async function createTemplate(input: TemplateInput): Promise<ConnectionTe
     writeCustom([entry, ...readCustom().filter((t) => t.id !== entry.id)])
     return entry
   }
-  // Try API first in case it came online; fall back to localStorage on network/502 error.
+  // Try API first in case it came online; fall back to in-memory cache on network/502 error.
   try {
     const created = await postServerTemplate(input)
     apiConnected = true
@@ -154,7 +139,7 @@ export async function createTemplate(input: TemplateInput): Promise<ConnectionTe
       name: input.name.trim(),
       description: input.description.trim(),
       protocol: input.protocol,
-      parameters: { ...input.parameters },
+      parameters: stripSecretParams(input.parameters),
       attributes: { ...(input.attributes ?? {}) },
       builtIn: false,
       createdAt: now,
@@ -184,7 +169,7 @@ export async function updateTemplate(
       name: patch.name.trim(),
       description: patch.description.trim(),
       protocol: patch.protocol,
-      parameters: { ...patch.parameters },
+      parameters: stripSecretParams(patch.parameters),
       attributes: { ...(patch.attributes ?? t.attributes) },
       updatedAt: Date.now(),
     }
@@ -257,7 +242,7 @@ export async function importTemplatesJson(jsonText: string): Promise<number> {
     name: inp.name,
     description: inp.description,
     protocol: inp.protocol,
-    parameters: inp.parameters,
+    parameters: stripSecretParams(inp.parameters),
     attributes: inp.attributes ?? {},
     builtIn: false,
     createdAt: now,
@@ -269,17 +254,8 @@ export async function importTemplatesJson(jsonText: string): Promise<number> {
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) {
-      cachedCustom = null
-      cachedAll = null
-      listener()
-    }
-  }
-  window.addEventListener('storage', onStorage)
   return () => {
     listeners.delete(listener)
-    window.removeEventListener('storage', onStorage)
   }
 }
 

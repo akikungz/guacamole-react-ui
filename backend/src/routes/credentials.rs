@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit},
+    AeadCore, Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit, OsRng},
 };
 use axum::{
     Json,
@@ -83,19 +83,14 @@ pub fn encrypt_secret(key: &[u8; 32], plaintext: &str) -> Result<String, ApiErro
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| ApiError::Internal("Invalid vault encryption key length".into()))?;
 
-    // Build 12 uniform random bytes from two v4 UUIDs (avoiding fixed version/variant bits).
-    let u1 = Uuid::new_v4();
-    let u2 = Uuid::new_v4();
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes[..6].copy_from_slice(&u1.as_bytes()[..6]);
-    nonce_bytes[6..].copy_from_slice(&u2.as_bytes()[..6]);
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
 
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|_| ApiError::Internal("Failed to encrypt shared credential secret".into()))?;
 
     let mut combined = Vec::with_capacity(12 + ciphertext.len());
-    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(nonce.as_slice());
     combined.extend_from_slice(&ciphertext);
     Ok(format!("{ENC_PREFIX}{}", B64.encode(combined)))
 }
@@ -1104,7 +1099,9 @@ mod tests {
 
     #[test]
     fn aes_gcm_vault_roundtrip_and_tamper_detection() {
-        let key = [0x42u8; 32];
+        use sha2::{Digest, Sha256};
+
+        let key: [u8; 32] = Sha256::digest(Uuid::new_v4().as_bytes()).into();
         let secret = "S3cr3t!Pass-ไทย-🔐";
         let ct1 = encrypt_secret(&key, secret).unwrap();
         let ct2 = encrypt_secret(&key, secret).unwrap();
@@ -1115,7 +1112,8 @@ mod tests {
         assert_eq!(decrypt_secret(&key, &ct2).unwrap(), secret);
 
         // Wrong key must fail authentication tag check.
-        let wrong_key = [0x99u8; 32];
+        let wrong_key: [u8; 32] = Sha256::digest(Uuid::new_v4().as_bytes()).into();
+        assert_ne!(key, wrong_key);
         assert!(decrypt_secret(&wrong_key, &ct1).is_err());
 
         // Empty string stays empty.

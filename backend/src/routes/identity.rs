@@ -595,14 +595,23 @@ async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<
                 .to_string();
             let mut key_count = 0usize;
             if !jwks_uri.is_empty()
-                && let Ok(jwks_resp) = state.http.get(&jwks_uri).timeout(Duration::from_secs(10)).send().await
-                    && let Ok(jwks_doc) = jwks_resp.json::<Value>().await {
-                        key_count = jwks_doc
-                            .get("keys")
-                            .and_then(Value::as_array)
-                            .map(Vec::len)
-                            .unwrap_or(0);
-                    }
+                && let Ok(validated_jwks) =
+                    validate_outbound_url(&jwks_uri, state.config.allow_unsafe_outbound_urls).await
+                && (validated_jwks.scheme() == "https" || state.config.allow_unsafe_outbound_urls)
+                && let Ok(jwks_resp) = state
+                    .http
+                    .get(validated_jwks)
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                && let Ok(jwks_doc) = jwks_resp.json::<Value>().await
+            {
+                key_count = jwks_doc
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+            }
             Ok(ProviderTestResponse {
                 ok: true,
                 message: format!("OIDC discovery OK (issuer reachable, {key_count} JWKS key(s))."),
