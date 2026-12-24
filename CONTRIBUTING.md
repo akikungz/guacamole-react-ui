@@ -7,7 +7,7 @@ Thank you for contributing to **Guacamole React UI (Enterprise Bastion)**!
 - **`dev`**: Active integration branch. All feature, fix, and maintenance pull requests should target `dev`.
 - **`main`**: Production release branch. Only release merges from `dev` land on `main` and receive stable SemVer tags (`v*.*.*`).
 
-CI builds and publishes container images to GHCR for both `dev` (`:dev`) and `main` (`:main`). The `:latest` tag is updated **only** on stable SemVer tags (`v*.*.*`, never on pre-release `-rc` tags or branch pushes).
+CI skips docs/Kubernetes/Compose-only commits. On pull requests it runs only checks for changed components (and skips Docker builds unless Dockerfiles or nginx templates change). Pushing to `dev` builds and publishes `:dev` only for changed component(s); pushing to `main` runs fast verification only. Pushing a stable SemVer tag (`v*.*.*`) builds and publishes both images and updates `:latest` (pre-release `-rc` tags do not update `:latest`).
 
 ## Local Setup & Pre-PR Verification
 

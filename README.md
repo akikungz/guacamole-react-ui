@@ -151,7 +151,7 @@ Vite proxies `/api`, `/custom-api`, `/websocket-tunnel`, and `/tunnel` through `
 
 ### Pre-Built Images via GitHub Container Registry (GHCR)
 
-Pushing to `main` or tagging a release (`v*.*.*`) automatically builds and publishes both images to GHCR via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml):
+Pushing changes under `frontend/` or `backend/` to `dev` publishes `:dev` images for the changed component(s). Pushing a release tag (`v*.*.*`) verifies and publishes both images to GHCR via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) (updating `:latest` only on stable SemVer tags):
 
 - `ghcr.io/akikungz/guacamole-react-ui:latest`
 - `ghcr.io/akikungz/guacamole-react-ui-custom-api:latest`

@@ -5,25 +5,181 @@ on:
     branches:
       - main
       - dev
+    # GitHub Actions ignores `paths` for tag pushes, so release tags always run.
     tags:
       - 'v*.*.*'
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - '.github/workflows/docker-publish.yml'
   pull_request:
     branches:
       - main
       - dev
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - '.github/workflows/docker-publish.yml'
   workflow_dispatch:
+    inputs:
+      component:
+        description: 'Component(s) to verify and build'
+        type: choice
+        default: all
+        options:
+          - all
+          - ui
+          - custom-api
 
 concurrency:
   group: docker-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   REGISTRY: ghcr.io
 
 jobs:
+  changes:
+    name: Detect Changed Components
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.detect.outputs.frontend }}
+      backend: ${{ steps.detect.outputs.backend }}
+      run_docker: ${{ steps.detect.outputs.run_docker }}
+      matrix: ${{ steps.detect.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute affected components & Docker matrix
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_COMPONENT: ${{ inputs.component }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          ref = os.environ.get("REF", "")
+          sha = os.environ.get("SHA", "")
+          before = os.environ.get("BEFORE", "")
+          pr_base = os.environ.get("PR_BASE_SHA", "")
+          pr_head = os.environ.get("PR_HEAD_SHA", "")
+          choice = (os.environ.get("INPUT_COMPONENT") or "all").strip()
+          workflow_file = ".github/workflows/docker-publish.yml"
+          zero_sha = "0" * 40
+
+          def git_ok(args):
+              return subprocess.run(
+                  ["git", *args],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  check=False,
+              ).returncode == 0
+
+          def changed_files(spec):
+              out = subprocess.check_output(["git", "diff", "--name-only", spec], text=True)
+              return [line.strip() for line in out.splitlines() if line.strip()]
+
+          frontend = False
+          backend = False
+          docker_ui = False
+          docker_api = False
+
+          if event_name == "workflow_dispatch":
+              frontend = choice in ("all", "ui")
+              backend = choice in ("all", "custom-api")
+              docker_ui = frontend
+              docker_api = backend
+          elif ref.startswith("refs/tags/"):
+              # Release tags always verify and publish both matched images.
+              frontend = True
+              backend = True
+              docker_ui = True
+              docker_api = True
+          elif event_name == "pull_request":
+              if pr_base and pr_head and git_ok(["cat-file", "-e", f"{pr_base}^{{commit}}"]):
+                  changed = changed_files(f"{pr_base}...{pr_head}")
+                  workflow_changed = workflow_file in changed
+                  frontend = workflow_changed or any(p.startswith("frontend/") for p in changed)
+                  backend = workflow_changed or any(p.startswith("backend/") for p in changed)
+                  docker_ui = workflow_changed or any(
+                      p == "frontend/Dockerfile" or p.startswith("frontend/nginx/")
+                      for p in changed
+                  )
+                  docker_api = workflow_changed or any(p == "backend/Dockerfile" for p in changed)
+              else:
+                  frontend = True
+                  backend = True
+          else:
+              # Branch push (dev or main)
+              if before and before != zero_sha and git_ok(["cat-file", "-e", f"{before}^{{commit}}"]):
+                  changed = changed_files(f"{before}..{sha}")
+                  workflow_changed = workflow_file in changed
+                  frontend = workflow_changed or any(p.startswith("frontend/") for p in changed)
+                  backend = workflow_changed or any(p.startswith("backend/") for p in changed)
+              else:
+                  frontend = True
+                  backend = True
+
+              if ref == "refs/heads/dev":
+                  # Publish :dev only for changed component(s).
+                  docker_ui = frontend
+                  docker_api = backend
+              else:
+                  # main runs fast verification only; v*.*.* tags publish release images
+                  # (and workflow_dispatch can rebuild on demand).
+                  docker_ui = False
+                  docker_api = False
+
+          matrix = []
+          if docker_ui:
+              matrix.append({
+                  "component": "ui",
+                  "image_suffix": "",
+                  "context": "./frontend",
+                  "dockerfile": "./frontend/Dockerfile",
+                  "description": "React 18 + TypeScript frontend for Apache Guacamole served via nginx",
+              })
+          if docker_api:
+              matrix.append({
+                  "component": "custom-api",
+                  "image_suffix": "-custom-api",
+                  "context": "./backend",
+                  "dockerfile": "./backend/Dockerfile",
+                  "description": "Companion Rust (Axum + SQLx + PostgreSQL) customization API for Apache Guacamole React UI",
+              })
+
+          matrix_json = json.dumps(matrix, separators=(",", ":"))
+          run_docker = "true" if matrix else "false"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"frontend={'true' if frontend else 'false'}\n")
+              f.write(f"backend={'true' if backend else 'false'}\n")
+              f.write(f"run_docker={run_docker}\n")
+              f.write(f"matrix={matrix_json}\n")
+
+          print(
+              f"event={event_name} ref={ref} frontend={frontend} backend={backend} "
+              f"docker_ui={docker_ui} docker_api={docker_api} run_docker={run_docker}"
+          )
+          PY
+
   # Fast verification before building images
   verify-frontend:
     name: Lint & Build Frontend
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -56,6 +212,8 @@ jobs:
 
   verify-rust-api:
     name: Test Rust Customization API
+    needs: [changes]
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -97,7 +255,14 @@ jobs:
 
   build-and-push:
     name: Docker (${{ matrix.component }})
-    needs: [verify-frontend, verify-rust-api]
+    needs: [changes, verify-frontend, verify-rust-api]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.verify-frontend.result == 'success' || needs.verify-frontend.result == 'skipped') &&
+      (needs.verify-rust-api.result == 'success' || needs.verify-rust-api.result == 'skipped') &&
+      needs.changes.outputs.run_docker == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -109,17 +274,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - component: ui
-            image_suffix: ''
-            context: ./frontend
-            dockerfile: ./frontend/Dockerfile
-            description: 'React 18 + TypeScript frontend for Apache Guacamole served via nginx'
-          - component: custom-api
-            image_suffix: '-custom-api'
-            context: ./backend
-            dockerfile: ./backend/Dockerfile
-            description: 'Companion Rust (Axum + SQLx + PostgreSQL) customization API for Apache Guacamole React UI'
+        include: ${{ fromJson(needs.changes.outputs.matrix) }}
 
     steps:
       - name: Checkout
