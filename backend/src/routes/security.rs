@@ -4,7 +4,7 @@ use serde_json::json;
 use sqlx::FromRow;
 
 use crate::{
-    auth::{AdminUser, AuthUser, extract_client_ip},
+    auth::{AuthUser, SecurityManageUser, extract_client_ip},
     cluster::broadcast_policy_invalidate,
     error::ApiResult,
     models::{
@@ -113,7 +113,7 @@ pub async fn get_security_policy(
 pub async fn update_security_policy(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SecurityManageUser(user): SecurityManageUser,
     Json(payload): Json<UpdateSecurityPolicyRequest>,
 ) -> ApiResult<Json<SecurityPolicyResponse>> {
     payload.validate()?;
@@ -224,7 +224,7 @@ pub async fn update_security_policy(
 pub async fn reset_security_policy(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SecurityManageUser(user): SecurityManageUser,
 ) -> ApiResult<Json<SecurityPolicyResponse>> {
     let row: SecurityPolicyRow = sqlx::query_as(
         r#"

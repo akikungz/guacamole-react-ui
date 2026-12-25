@@ -91,7 +91,96 @@ export interface CustomApiCapabilities {
   canManageTemplates: boolean
   isAnonymous?: boolean
   groups?: string[]
+  roles?: string[]
+  permissions?: string[]
   vaultKeyExplicit?: boolean | null
+}
+
+// ---- Enterprise Custom Roles (RBAC) -----------------------------------------
+
+export interface BastionPermissionMeta {
+  id: string
+  label: string
+  category: string
+  description: string
+}
+
+export interface BastionRole {
+  id: string
+  slug: string
+  name: string
+  description: string
+  isSystem: boolean
+  permissions: string[]
+  assignedUsers: string[]
+  assignedGroups: string[]
+  createdBy?: string | null
+  updatedBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UpsertRoleInput {
+  slug: string
+  name: string
+  description: string
+  permissions: string[]
+}
+
+export function fetchRolePermissions(): Promise<BastionPermissionMeta[]> {
+  return customRequest<BastionPermissionMeta[]>('roles/permissions')
+}
+
+export function fetchRoles(): Promise<BastionRole[]> {
+  return customRequest<BastionRole[]>('roles')
+}
+
+export function createRole(input: UpsertRoleInput): Promise<BastionRole> {
+  return customRequest<BastionRole>('roles', { method: 'POST', json: input })
+}
+
+export function updateRole(id: string, input: UpsertRoleInput): Promise<BastionRole> {
+  return customRequest<BastionRole>(`roles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function deleteRole(id: string): Promise<void> {
+  return customRequest<void>(`roles/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function updateRoleAssignments(
+  id: string,
+  input: { users: string[]; groups: string[] },
+): Promise<BastionRole> {
+  return customRequest<BastionRole>(`roles/${encodeURIComponent(id)}/assignments`, {
+    method: 'PUT',
+    json: input,
+  })
+}
+
+export function fetchSubjectRoles(
+  subjectType: 'user' | 'group',
+  subjectName: string,
+): Promise<{ roleIds: string[] }> {
+  return customRequest<{ roleIds: string[] }>(
+    `roles/by-subject/${encodeURIComponent(subjectType)}/${encodeURIComponent(subjectName)}`,
+  )
+}
+
+export function updateSubjectRoles(
+  subjectType: 'user' | 'group',
+  subjectName: string,
+  roleIds: string[],
+): Promise<{ roleIds: string[] }> {
+  return customRequest<{ roleIds: string[] }>(
+    `roles/by-subject/${encodeURIComponent(subjectType)}/${encodeURIComponent(subjectName)}`,
+    {
+      method: 'PUT',
+      json: { roleIds },
+    },
+  )
 }
 
 export function fetchCustomApiCapabilities(): Promise<CustomApiCapabilities> {
@@ -505,6 +594,9 @@ export interface IdentityProviderConfig {
   memberAttribute?: string
   userSearchFilter?: string
   groupSearchFilter?: string
+  // Enterprise PKI & lifecycle
+  caCertPem?: string
+  reconcileGroups?: boolean
 }
 
 export interface IdentityProvider {
@@ -558,6 +650,7 @@ export interface ProviderSyncResult {
   usersUpdated: number
   groupsCreated: number
   membershipsAdded: number
+  membershipsRemoved?: number
   totalUsersSeen: number
   totalGroupsSeen: number
 }
@@ -658,6 +751,7 @@ export interface LogSinkConfig {
   format?: SyslogFormat | string
   hostname?: string
   appName?: string
+  caCertPem?: string
 }
 
 export interface LogSink {

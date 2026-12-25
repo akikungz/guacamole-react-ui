@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     fmt::Write,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -11,8 +10,6 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use reqwest::Client;
-use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,8 +23,9 @@ use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AdminUser, extract_client_ip},
+    auth::{SiemManageUser, extract_client_ip},
     cluster::broadcast_sinks_invalidate,
+    config::Config,
     error::{ApiError, ApiResult},
     models::AuditEventDto,
     netsec::{
@@ -39,6 +37,7 @@ use crate::{
         credentials::{decrypt_secret_with_config, encrypt_secret},
     },
     state::AppState,
+    tls::{build_reqwest_client, build_rustls_client_config, validate_optional_ca_pem},
 };
 
 const SINKS_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -70,6 +69,9 @@ pub struct LogSinkConfig {
     pub hostname: String,
     #[serde(default)]
     pub app_name: String,
+    // Optional PEM bundle for private/internal Root CA verification (Webhook HTTPS & Syslog TLS).
+    #[serde(default)]
+    pub ca_cert_pem: String,
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +306,7 @@ fn validate_sink_request(req: &UpsertLogSinkRequest, allow_unsafe_urls: bool) ->
             ));
         }
     }
+    validate_optional_ca_pem(&req.config.ca_cert_pem).map_err(ApiError::BadRequest)?;
     let _ = normalize_event_filter(&req.event_filter)?;
     Ok(())
 }
@@ -424,33 +427,27 @@ pub fn format_syslog_message(cfg: &LogSinkConfig, dto: &AuditEventDto) -> String
     }
 }
 
-fn build_syslog_tls_connector() -> Result<TlsConnector, String> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    // Uses the existing `ring` crypto backend to avoid adding aws-lc-rs CMake/NASM build deps.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls_cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("Failed to initialize TLS protocol versions: {e}"))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(tls_cfg)))
-}
-
 pub async fn deliver_to_sink(
-    http: &Client,
+    http: &reqwest::Client,
+    cfg: &Config,
     sink: &CachedLogSink,
     dto: &AuditEventDto,
-    allow_unsafe_urls: bool,
 ) -> Result<(), String> {
+    let allow_unsafe_urls = cfg.allow_unsafe_outbound_urls;
     match sink.sink_type.as_str() {
         "webhook" => {
             let validated_url =
                 validate_outbound_url(sink.config.url.trim(), allow_unsafe_urls).await?;
             let body = serde_json::to_vec(dto).map_err(|e| format!("Failed to serialize event: {e}"))?;
             let timeout = Duration::from_secs(sink.config.timeout_secs.unwrap_or(5).clamp(1, 30));
-            let mut req = http
+            let custom_http;
+            let client = if sink.config.ca_cert_pem.trim().is_empty() {
+                http
+            } else {
+                custom_http = build_reqwest_client(cfg, Some(&sink.config.ca_cert_pem), timeout)?;
+                &custom_http
+            };
+            let mut req = client
                 .post(validated_url)
                 .timeout(timeout)
                 .header("content-type", "application/json")
@@ -520,7 +517,8 @@ pub async fn deliver_to_sink(
             let target = validate_outbound_host(host, port, allow_unsafe_urls).await?;
 
             if transport == "tls" {
-                let connector = build_syslog_tls_connector()?;
+                let tls_cfg = build_rustls_client_config(cfg, Some(&sink.config.ca_cert_pem))?;
+                let connector = TlsConnector::from(tls_cfg);
                 let server_name = ServerName::try_from(host.to_string())
                     .map_err(|e| format!("Invalid TLS server name '{host}': {e}"))?;
                 let tcp = tokio::time::timeout(
@@ -661,29 +659,31 @@ pub fn dispatch_to_configured_sinks(state: AppState, dto: AuditEventDto) {
             return;
         };
         let sinks = load_enabled_sinks(&state).await;
-        let allow_unsafe = state.config.allow_unsafe_outbound_urls;
         for sink in sinks {
             if !matches_event_filter(&sink.event_filter, &dto.event_type) {
                 continue;
             }
             let backoffs = [Duration::from_secs(1), Duration::from_secs(3)];
-            let mut last_res = deliver_to_sink(&state.http, &sink, &dto, allow_unsafe).await;
+            let mut last_res = deliver_to_sink(&state.http, &state.config, &sink, &dto).await;
             if last_res.is_err() {
                 for delay in backoffs {
                     tokio::time::sleep(delay).await;
-                    last_res = deliver_to_sink(&state.http, &sink, &dto, allow_unsafe).await;
+                    last_res = deliver_to_sink(&state.http, &state.config, &sink, &dto).await;
                     if last_res.is_ok() {
                         break;
                     }
                 }
             }
             if let Err(ref err) = last_res {
+                state.metrics.inc_siem_failed();
                 tracing::warn!(
                     sink_id = %sink.id,
                     sink_name = %sink.name,
                     error = %err,
                     "Failed to deliver audit event to log sink after retries"
                 );
+            } else {
+                state.metrics.inc_siem_ok();
             }
             update_delivery_stats(&state, &sink.id, &last_res).await;
         }
@@ -693,7 +693,7 @@ pub fn dispatch_to_configured_sinks(state: AppState, dto: AuditEventDto) {
 /// GET /custom-api/log-sinks (admin only)
 pub async fn list_log_sinks(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    SiemManageUser(_user): SiemManageUser,
 ) -> ApiResult<Json<Vec<LogSinkDto>>> {
     let rows: Vec<LogSinkRow> = sqlx::query_as(
         r#"
@@ -714,7 +714,7 @@ pub async fn list_log_sinks(
 pub async fn create_log_sink(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SiemManageUser(user): SiemManageUser,
     Json(payload): Json<UpsertLogSinkRequest>,
 ) -> ApiResult<(StatusCode, Json<LogSinkDto>)> {
     validate_sink_request(&payload, state.config.allow_unsafe_outbound_urls)?;
@@ -772,7 +772,7 @@ pub async fn create_log_sink(
 pub async fn update_log_sink(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SiemManageUser(user): SiemManageUser,
     Path(id): Path<String>,
     Json(payload): Json<UpsertLogSinkRequest>,
 ) -> ApiResult<Json<LogSinkDto>> {
@@ -863,7 +863,7 @@ pub async fn update_log_sink(
 pub async fn delete_log_sink(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SiemManageUser(user): SiemManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let deleted: Option<(String, String)> = sqlx::query_as(
@@ -898,7 +898,7 @@ pub async fn delete_log_sink(
 pub async fn test_log_sink(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    SiemManageUser(user): SiemManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<LogSinkTestResponse>> {
     let row: LogSinkRow = sqlx::query_as(
@@ -941,7 +941,7 @@ pub async fn test_log_sink(
         event_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
     };
 
-    let res = deliver_to_sink(&state.http, &sink, &sample, state.config.allow_unsafe_outbound_urls).await;
+    let res = deliver_to_sink(&state.http, &state.config, &sink, &sample).await;
     update_delivery_stats(&state, &sink.id, &res).await;
 
     match res {

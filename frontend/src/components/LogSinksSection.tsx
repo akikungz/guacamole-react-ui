@@ -540,6 +540,21 @@ function LogSinkModal({
                   className="field font-mono text-xs"
                 />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-ink-300 mb-1">
+                  Custom CA Certificate (PEM, optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={config.caCertPem ?? ''}
+                  onChange={(e) => updateCfg('caCertPem', e.target.value)}
+                  placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
+                  className="field font-mono text-[0.6875rem]"
+                />
+                <p className="mt-1 text-[0.65rem] text-ink-500">
+                  Trust an internal/private Root CA for this HTTPS webhook endpoint.
+                </p>
+              </div>
             </>
           ) : (
             <>
@@ -619,6 +634,23 @@ function LogSinkModal({
                   />
                 </div>
               </div>
+              {config.transport === 'tls' && (
+                <div>
+                  <label className="block text-xs font-medium text-ink-300 mb-1">
+                    Custom CA Certificate (PEM, optional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={config.caCertPem ?? ''}
+                    onChange={(e) => updateCfg('caCertPem', e.target.value)}
+                    placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
+                    className="field font-mono text-[0.6875rem]"
+                  />
+                  <p className="mt-1 text-[0.65rem] text-ink-500">
+                    Trust an internal/private Root CA for Syslog-TLS (RFC 5425) certificate verification.
+                  </p>
+                </div>
+              )}
             </>
           )}
 

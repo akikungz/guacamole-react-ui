@@ -16,7 +16,10 @@ use tokio::net::UdpSocket;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuditorUser, AuthUser, extract_client_ip, extract_token_header, hash_token},
+    auth::{
+        AuditExportUser, AuditReadUser, AuthUser, extract_client_ip, extract_token_header,
+        hash_token,
+    },
     error::{ApiError, ApiResult},
     models::{
         AuditEventDto, AuditEventPageDto, AuditVerifyResponse, SessionAccessGrantResponse,
@@ -188,6 +191,7 @@ pub async fn record_audit_event(
 
     match res {
         Ok(row) => {
+            state.metrics.inc_audit_event();
             let dto: AuditEventDto = row.into();
             emit_structured_and_siem(state, dto);
         }
@@ -233,7 +237,7 @@ fn normalize_filters(params: &AuditQueryParams) -> NormalizedFilters {
 /// GET /custom-api/audit/events (auditor/soc/admin, paginated with date range & total count)
 pub async fn list_audit_events(
     State(state): State<AppState>,
-    AuditorUser(_user): AuditorUser,
+    AuditReadUser(_user): AuditReadUser,
     Query(params): Query<AuditQueryParams>,
 ) -> ApiResult<Json<AuditEventPageDto>> {
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
@@ -579,7 +583,7 @@ pub fn verify_chain_rows(rows: &[VerifyAuditRow]) -> AuditVerifyResponse {
 /// GET /custom-api/audit/verify (auditor/soc/admin, constant-memory batched cursor scan)
 pub async fn verify_audit_chain(
     State(state): State<AppState>,
-    AuditorUser(_user): AuditorUser,
+    AuditReadUser(_user): AuditReadUser,
 ) -> ApiResult<Json<AuditVerifyResponse>> {
     const BATCH_SIZE: i64 = 5000;
     let mut verifier = AuditChainVerifier::new();
@@ -639,7 +643,7 @@ pub fn escape_csv_cell(value: &str) -> String {
 /// GET /custom-api/audit/export.csv (auditor/soc/admin, full filtered CSV with formula-injection protection)
 pub async fn export_audit_csv(
     State(state): State<AppState>,
-    AuditorUser(_user): AuditorUser,
+    AuditExportUser(_user): AuditExportUser,
     Query(params): Query<AuditQueryParams>,
 ) -> ApiResult<impl IntoResponse> {
     let f = normalize_filters(&params);

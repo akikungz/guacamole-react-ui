@@ -12,7 +12,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AdminUser, extract_client_ip, hash_token},
+    auth::{IdentityManageUser, extract_client_ip, hash_token},
     cluster::{broadcast_policy_invalidate, terminate_all_user_sessions},
     error::{ApiError, ApiResult},
     routes::{
@@ -110,7 +110,7 @@ impl From<ScimTokenRow> for ScimTokenDto {
 /// GET /custom-api/scim/tokens (admin only)
 pub async fn list_scim_tokens(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    IdentityManageUser(_user): IdentityManageUser,
 ) -> ApiResult<Json<Vec<ScimTokenDto>>> {
     let rows: Vec<ScimTokenRow> = sqlx::query_as(
         r#"
@@ -130,7 +130,7 @@ pub async fn list_scim_tokens(
 pub async fn create_scim_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Json(payload): Json<CreateScimTokenRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedScimTokenResponse>)> {
     let name = payload.name.trim();
@@ -208,7 +208,7 @@ pub async fn create_scim_token(
 pub async fn update_scim_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Path(id): Path<String>,
     Json(payload): Json<UpdateScimTokenRequest>,
 ) -> ApiResult<Json<ScimTokenDto>> {
@@ -258,7 +258,7 @@ pub async fn update_scim_token(
 pub async fn delete_scim_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let deleted: Option<(String,)> =
@@ -408,6 +408,7 @@ async fn authenticate_scim_bearer(
     match updated {
         Some((_id, name)) => {
             state.rate_limiter.clear_scim_auth_failures(rate_ip);
+            state.metrics.inc_scim_request();
             Ok((format!("scim:{name}"), actor_ip))
         }
         None => {

@@ -8,6 +8,12 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub pg_options: PgConnectOptions,
+    /// Maximum number of connections in the PostgreSQL connection pool (default: 10, clamped 2..=100).
+    pub db_max_connections: u32,
+    /// Optional path to a PEM bundle containing internal/private root CA certificates.
+    pub custom_ca_cert_path: Option<String>,
+    /// Optional bearer token authorizing Prometheus scrapes on `/custom-api/metrics`.
+    pub metrics_bearer_token: Option<String>,
     /// Internal URL of the Apache Guacamole webapp used to validate Guacamole-Token headers
     /// and upstream proxied API / tunnel traffic.
     pub guacamole_url: String,
@@ -113,6 +119,20 @@ impl Config {
         )
         .expect("Invalid DATABASE_URL configuration");
 
+        let db_max_connections = env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(10)
+            .clamp(2, 100);
+        let custom_ca_cert_path = env::var("CUSTOM_CA_CERT_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let metrics_bearer_token = env::var("METRICS_BEARER_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         let vault_db_material = explicit_db_url.unwrap_or_else(|| {
             format!("postgres://{pg_user}:{pg_pass}@{pg_host}:{pg_port_str}/{pg_db}")
         });
@@ -205,6 +225,9 @@ impl Config {
             host,
             port,
             pg_options,
+            db_max_connections,
+            custom_ca_cert_path,
+            metrics_bearer_token,
             guacamole_url,
             auth_cache_ttl_secs,
             auth_rate_limit_per_min,

@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use ldap3::{LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
+use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, ResultEntry, Scope, SearchEntry, adapters::PagedResults};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,8 +17,9 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AdminUser, extract_client_ip},
-    cluster::terminate_all_user_sessions,
+    auth::{IdentityManageUser, extract_client_ip},
+    cluster::{broadcast_policy_invalidate, terminate_all_user_sessions},
+    config::Config,
     error::{ApiError, ApiResult},
     netsec::{validate_outbound_hostname_static, validate_outbound_url, validate_outbound_url_static},
     routes::{
@@ -26,11 +27,13 @@ use crate::{
         credentials::{decrypt_secret_with_config, encrypt_secret},
     },
     state::AppState,
+    tls::{build_reqwest_client, build_rustls_client_config, validate_optional_ca_pem},
 };
 
-const MAX_LDAP_ENTRIES: i32 = 2000;
+const MAX_LDAP_ENTRIES: usize = 10_000;
+const LDAP_PAGE_SIZE: i32 = 500;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentityProviderConfig {
     // OIDC / Shared
@@ -86,6 +89,45 @@ pub struct IdentityProviderConfig {
     pub user_search_filter: String,
     #[serde(default)]
     pub group_search_filter: String,
+    // Enterprise PKI & lifecycle controls
+    #[serde(default)]
+    pub ca_cert_pem: String,
+    #[serde(default = "default_true")]
+    pub reconcile_groups: bool,
+}
+
+impl Default for IdentityProviderConfig {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            issuer_url: String::new(),
+            jwks_url: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            username_claim: String::new(),
+            groups_claim: String::new(),
+            idp_metadata_url: String::new(),
+            idp_entity_id: String::new(),
+            idp_sso_url: String::new(),
+            idp_certificate_pem: String::new(),
+            sp_entity_id: String::new(),
+            acs_url: String::new(),
+            groups_attribute: String::new(),
+            hostname: String::new(),
+            port: None,
+            encryption_method: String::new(),
+            user_base_dn: String::new(),
+            group_base_dn: String::new(),
+            bind_dn: String::new(),
+            username_attribute: String::new(),
+            group_name_attribute: String::new(),
+            member_attribute: String::new(),
+            user_search_filter: String::new(),
+            group_search_filter: String::new(),
+            ca_cert_pem: String::new(),
+            reconcile_groups: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +201,7 @@ pub struct ProviderSyncResponse {
     pub users_updated: usize,
     pub groups_created: usize,
     pub memberships_added: usize,
+    pub memberships_removed: usize,
     pub total_users_seen: usize,
     pub total_groups_seen: usize,
 }
@@ -281,6 +324,7 @@ fn validate_provider_request(
             ));
         }
     }
+    validate_optional_ca_pem(&req.config.ca_cert_pem).map_err(ApiError::BadRequest)?;
     if !(0..=1440).contains(&req.sync_interval_minutes) {
         return Err(ApiError::BadRequest(
             "syncIntervalMinutes must be between 0 and 1440.".into(),
@@ -292,7 +336,7 @@ fn validate_provider_request(
 /// GET /custom-api/identity/status (admin only)
 pub async fn get_identity_status(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    IdentityManageUser(_user): IdentityManageUser,
 ) -> ApiResult<Json<IdentityStatusResponse>> {
     let counts: (i64, i64) = sqlx::query_as(
         r#"
@@ -304,13 +348,29 @@ pub async fn get_identity_status(
     .fetch_one(&state.db)
     .await?;
 
-    let (auditor_groups, soc_operator_groups) = match state.get_security_policy().await {
-        Ok(p) => (p.auditor_groups, p.soc_operator_groups),
-        Err(_) => (
-            state.config.auditor_groups.clone(),
-            state.config.soc_operator_groups.clone(),
-        ),
-    };
+    let auditor_groups: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT subject_name
+        FROM guac_ui_role_assignments
+        WHERE role_id = 'role-auditor' AND subject_type = 'group'
+        ORDER BY LOWER(subject_name) ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let soc_operator_groups: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT subject_name
+        FROM guac_ui_role_assignments
+        WHERE role_id = 'role-soc-operator' AND subject_type = 'group'
+        ORDER BY LOWER(subject_name) ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
 
     Ok(Json(IdentityStatusResponse {
         auditor_groups,
@@ -323,7 +383,7 @@ pub async fn get_identity_status(
 /// GET /custom-api/identity/providers (admin only)
 pub async fn list_providers(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    IdentityManageUser(_user): IdentityManageUser,
 ) -> ApiResult<Json<Vec<IdentityProviderDto>>> {
     let rows: Vec<ProviderRow> = sqlx::query_as(
         r#"
@@ -345,7 +405,7 @@ pub async fn list_providers(
 pub async fn create_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Json(payload): Json<UpsertIdentityProviderRequest>,
 ) -> ApiResult<(StatusCode, Json<IdentityProviderDto>)> {
     validate_provider_request(&payload, state.config.allow_unsafe_outbound_urls)?;
@@ -400,7 +460,7 @@ pub async fn create_provider(
 pub async fn update_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Path(id): Path<String>,
     Json(payload): Json<UpsertIdentityProviderRequest>,
 ) -> ApiResult<Json<IdentityProviderDto>> {
@@ -489,7 +549,7 @@ pub async fn update_provider(
 pub async fn delete_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let deleted: Option<(String, String)> = sqlx::query_as(
@@ -545,7 +605,7 @@ async fn load_provider_with_secret(
 /// POST /custom-api/identity/providers/{id}/test (admin only)
 pub async fn test_provider(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    IdentityManageUser(_user): IdentityManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ProviderTestResponse>> {
     let (row, cfg, secret) = load_provider_with_secret(&state, &id).await?;
@@ -553,7 +613,7 @@ pub async fn test_provider(
     let result = match row.provider_type.as_str() {
         "oidc" => test_oidc(&state, &cfg).await,
         "saml" => crate::routes::saml::test_saml_provider(&state, &cfg).await,
-        "ldap" => test_ldap(&cfg, &secret).await,
+        "ldap" => test_ldap(&state.config, &cfg, &secret).await,
         other => Ok(ProviderTestResponse {
             ok: false,
             message: format!("Unsupported provider type '{other}'."),
@@ -579,8 +639,28 @@ async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<
             }
         };
 
-    match state
-        .http
+    let custom_client;
+    let client = if cfg.ca_cert_pem.trim().is_empty() {
+        &state.http
+    } else {
+        custom_client = match build_reqwest_client(
+            &state.config,
+            Some(&cfg.ca_cert_pem),
+            Duration::from_secs(10),
+        ) {
+            Ok(c) => c,
+            Err(msg) => {
+                return Ok(ProviderTestResponse {
+                    ok: false,
+                    message: msg,
+                    details: json!({}),
+                });
+            }
+        };
+        &custom_client
+    };
+
+    match client
         .get(validated_url)
         .timeout(Duration::from_secs(10))
         .send()
@@ -598,8 +678,7 @@ async fn test_oidc(state: &AppState, cfg: &IdentityProviderConfig) -> ApiResult<
                 && let Ok(validated_jwks) =
                     validate_outbound_url(&jwks_uri, state.config.allow_unsafe_outbound_urls).await
                 && (validated_jwks.scheme() == "https" || state.config.allow_unsafe_outbound_urls)
-                && let Ok(jwks_resp) = state
-                    .http
+                && let Ok(jwks_resp) = client
                     .get(validated_jwks)
                     .timeout(Duration::from_secs(10))
                     .send()
@@ -647,11 +726,26 @@ pub(crate) fn build_ldap_url(cfg: &IdentityProviderConfig) -> (String, bool) {
     (format!("{scheme}://{}:{}", cfg.hostname.trim(), port), use_starttls)
 }
 
-async fn test_ldap(cfg: &IdentityProviderConfig, bind_password: &str) -> ApiResult<ProviderTestResponse> {
+async fn test_ldap(
+    app_cfg: &Config,
+    cfg: &IdentityProviderConfig,
+    bind_password: &str,
+) -> ApiResult<ProviderTestResponse> {
     let (url, use_starttls) = build_ldap_url(cfg);
+    let tls_cfg = match build_rustls_client_config(app_cfg, Some(&cfg.ca_cert_pem)) {
+        Ok(c) => c,
+        Err(msg) => {
+            return Ok(ProviderTestResponse {
+                ok: false,
+                message: msg,
+                details: json!({ "url": url }),
+            });
+        }
+    };
     let settings = LdapConnSettings::new()
         .set_conn_timeout(Duration::from_secs(8))
-        .set_starttls(use_starttls);
+        .set_starttls(use_starttls)
+        .set_config(tls_cfg);
 
     let (conn, mut ldap) = match LdapConnAsync::with_settings(settings, &url).await {
         Ok(pair) => pair,
@@ -719,212 +813,118 @@ async fn test_ldap(cfg: &IdentityProviderConfig, bind_password: &str) -> ApiResu
     }
 }
 
-/// POST /custom-api/identity/providers/{id}/sync (admin only)
+/// POST /custom-api/identity/providers/{id}/sync (identity.manage / admin)
 pub async fn sync_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    IdentityManageUser(user): IdentityManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ProviderSyncResponse>> {
     let (row, cfg, secret) = load_provider_with_secret(&state, &id).await?;
+    if matches!(row.provider_type.as_str(), "oidc" | "saml") {
+        return Err(ApiError::BadRequest(
+            "OIDC and SAML do not expose a directory pull API. Use Just-in-Time provisioning on login, configure SCIM 2.0 Provisioning for push sync & offboarding, or use LDAP / Active Directory for pull sync."
+                .into(),
+        ));
+    }
+    let actor_ip = extract_client_ip(&headers);
+    let res = run_sync_for_provider(&state, &row, &cfg, &secret, &user.username, &actor_ip).await?;
+    Ok(Json(res))
+}
 
-    let sync_result = match row.provider_type.as_str() {
-        "ldap" => fetch_ldap_directory(&cfg, &secret).await,
-        "oidc" | "saml" => {
-            return Err(ApiError::BadRequest(
-                "OIDC and SAML do not expose a directory pull API. Use Just-in-Time provisioning on login, configure SCIM 2.0 Provisioning for push sync & offboarding, or use LDAP / Active Directory for pull sync."
-                    .into(),
-            ));
+/// Synchronize a user's IdP/AD-managed group memberships without touching manually assigned local groups.
+/// Returns `(added, removed)`.
+pub(crate) async fn reconcile_provider_group_memberships(
+    tx: &mut Transaction<'_, Postgres>,
+    user_entity_id: i32,
+    provider_id: &str,
+    current_group_ids: &HashSet<i32>,
+    reconcile: bool,
+) -> ApiResult<(usize, usize)> {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+
+    for &gid in current_group_ids {
+        if upsert_guac_membership(tx, gid, user_entity_id).await? {
+            added += 1;
         }
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "Unsupported provider type '{other}'."
-            )));
-        }
-    };
-
-    let (users, groups) = match sync_result {
-        Ok(data) => data,
-        Err(err_msg) => {
-            let _ = sqlx::query(
-                r#"
-                UPDATE guac_ui_identity_providers
-                SET last_sync_at = NOW(),
-                    last_sync_status = 'error',
-                    last_sync_summary = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                "#,
-            )
-            .bind(&id)
-            .bind(&err_msg)
-            .execute(&state.db)
-            .await;
-
-            return Ok(Json(ProviderSyncResponse {
-                ok: false,
-                message: err_msg,
-                users_created: 0,
-                users_updated: 0,
-                groups_created: 0,
-                memberships_added: 0,
-                total_users_seen: 0,
-                total_groups_seen: 0,
-            }));
-        }
-    };
-
-    let total_users_seen = users.len();
-    let total_groups_seen = groups.len();
-
-    let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
-    let mut groups_created = 0usize;
-    let mut group_entity_ids: HashMap<String, i32> = HashMap::new();
-    let mut group_ids: HashMap<String, i32> = HashMap::new();
-
-    for group_name in &groups {
-        let trimmed = group_name.trim();
-        if trimmed.is_empty() || trimmed.len() > 128 {
-            continue;
-        }
-        let (entity_id, group_id, created) = upsert_guac_group(&mut tx, trimmed).await?;
-        if created {
-            groups_created += 1;
-        }
-        group_entity_ids.insert(trimmed.to_ascii_lowercase(), entity_id);
-        group_ids.insert(trimmed.to_ascii_lowercase(), group_id);
+        sqlx::query(
+            r#"
+            INSERT INTO guac_ui_managed_group_memberships (entity_id, user_group_id, source_provider_id, updated_at)
+            VALUES ($1, $2, $3, NOW())
+            ON CONFLICT (entity_id, user_group_id, source_provider_id)
+            DO UPDATE SET updated_at = NOW()
+            "#,
+        )
+        .bind(user_entity_id)
+        .bind(gid)
+        .bind(provider_id)
+        .execute(&mut **tx)
+        .await?;
     }
 
-    let mut users_created = 0usize;
-    let mut users_updated = 0usize;
-    let mut memberships_added = 0usize;
-    let mut disabled_users: Vec<String> = Vec::new();
-
-    for u in &users {
-        let username = u.username.trim();
-        if username.is_empty() || username.len() > 128 {
-            continue;
-        }
-        if u.disabled {
-            disabled_users.push(username.to_string());
-        }
-        let (entity_id, created) = upsert_guac_user(
-            &mut tx,
-            username,
-            u.full_name.as_deref(),
-            u.email.as_deref(),
-            u.disabled,
+    if reconcile {
+        let managed_gids: Vec<i32> = sqlx::query_scalar(
+            r#"
+            SELECT user_group_id
+            FROM guac_ui_managed_group_memberships
+            WHERE entity_id = $1 AND source_provider_id = $2
+            "#,
         )
+        .bind(user_entity_id)
+        .bind(provider_id)
+        .fetch_all(&mut **tx)
         .await?;
-        if created {
-            users_created += 1;
-        } else {
-            users_updated += 1;
-        }
 
-        for g_name in &u.groups {
-            let trimmed_g = g_name.trim();
-            if trimmed_g.is_empty() || trimmed_g.len() > 128 {
+        for old_gid in managed_gids {
+            if current_group_ids.contains(&old_gid) {
                 continue;
             }
-            let key = trimmed_g.to_ascii_lowercase();
-            let group_id = if let Some(&gid) = group_ids.get(&key) {
-                gid
-            } else {
-                let (geid, gid, g_created) = upsert_guac_group(&mut tx, trimmed_g).await?;
-                if g_created {
-                    groups_created += 1;
-                }
-                group_entity_ids.insert(key.clone(), geid);
-                group_ids.insert(key, gid);
-                gid
-            };
-
-            let res = sqlx::query(
+            sqlx::query(
                 r#"
-                INSERT INTO guacamole_user_group_member (user_group_id, member_entity_id)
-                VALUES ($1, $2)
-                ON CONFLICT (user_group_id, member_entity_id) DO NOTHING
+                DELETE FROM guac_ui_managed_group_memberships
+                WHERE entity_id = $1 AND user_group_id = $2 AND source_provider_id = $3
                 "#,
             )
-            .bind(group_id)
-            .bind(entity_id)
-            .execute(&mut *tx)
+            .bind(user_entity_id)
+            .bind(old_gid)
+            .bind(provider_id)
+            .execute(&mut **tx)
             .await?;
-            memberships_added += res.rows_affected() as usize;
+
+            // Only drop from guacamole_user_group_member if no other IdP/AD provider manages this link.
+            let still_managed: Option<i32> = sqlx::query_scalar(
+                r#"
+                SELECT 1
+                FROM guac_ui_managed_group_memberships
+                WHERE entity_id = $1 AND user_group_id = $2
+                LIMIT 1
+                "#,
+            )
+            .bind(user_entity_id)
+            .bind(old_gid)
+            .fetch_optional(&mut **tx)
+            .await?;
+
+            if still_managed.is_none() {
+                let del = sqlx::query(
+                    r#"
+                    DELETE FROM guacamole_user_group_member
+                    WHERE user_group_id = $1 AND member_entity_id = $2
+                    "#,
+                )
+                .bind(old_gid)
+                .bind(user_entity_id)
+                .execute(&mut **tx)
+                .await?;
+                if del.rows_affected() > 0 {
+                    removed += 1;
+                }
+            }
         }
     }
 
-    let summary = format!(
-        "Synced {total_users_seen} user(s) (+{users_created} new, {users_updated} updated) and {total_groups_seen} group(s) (+{groups_created} new, +{memberships_added} memberships)."
-    );
-
-    sqlx::query(
-        r#"
-        UPDATE guac_ui_identity_providers
-        SET last_sync_at = NOW(),
-            last_sync_status = 'ok',
-            last_sync_summary = $2,
-            synced_users_count = $3,
-            synced_groups_count = $4,
-            updated_by = $5,
-            updated_at = NOW()
-        WHERE id = $1
-        "#,
-    )
-    .bind(&id)
-    .bind(&summary)
-    .bind(total_users_seen as i32)
-    .bind(total_groups_seen as i32)
-    .bind(&user.username)
-    .execute(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-
-    let actor_ip = extract_client_ip(&headers);
-    for uname in disabled_users {
-        terminate_all_user_sessions(
-            &state,
-            &uname,
-            &user.username,
-            &actor_ip,
-            "User disabled by directory sync",
-        )
-        .await;
-    }
-
-    let _ = record_audit_event(
-        &state,
-        "IDENTITY_DIRECTORY_SYNCED",
-        &user.username,
-        &actor_ip,
-        "identity_provider",
-        &row.name,
-        "",
-        json!({
-            "id": row.id,
-            "providerType": row.provider_type,
-            "usersCreated": users_created,
-            "usersUpdated": users_updated,
-            "groupsCreated": groups_created,
-            "membershipsAdded": memberships_added,
-            "totalUsers": total_users_seen,
-            "totalGroups": total_groups_seen,
-        }),
-    )
-    .await;
-
-    Ok(Json(ProviderSyncResponse {
-        ok: true,
-        message: summary,
-        users_created,
-        users_updated,
-        groups_created,
-        memberships_added,
-        total_users_seen,
-        total_groups_seen,
-    }))
+    Ok((added, removed))
 }
 
 pub(crate) async fn upsert_guac_membership(
@@ -1078,14 +1078,56 @@ pub(crate) async fn upsert_guac_user(
     Ok((entity_id, true))
 }
 
+async fn ldap_paged_search(
+    ldap: &mut Ldap,
+    base: &str,
+    filter: &str,
+    attrs: Vec<&str>,
+    max_entries: usize,
+) -> Result<Vec<ResultEntry>, String> {
+    let adapter = PagedResults::new(LDAP_PAGE_SIZE);
+    let mut entries = Vec::new();
+    match ldap
+        .streaming_search_with(adapter, base, Scope::Subtree, filter, attrs.clone())
+        .await
+    {
+        Ok(mut stream) => {
+            while let Ok(Some(entry)) = stream.next().await {
+                entries.push(entry);
+                if entries.len() >= max_entries {
+                    break;
+                }
+            }
+            let _ = stream.finish().await;
+            if !entries.is_empty() {
+                return Ok(entries);
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "LDAP paged search unavailable; falling back to unpaged search");
+        }
+    }
+
+    let (fallback, _res) = ldap
+        .search(base, Scope::Subtree, filter, attrs)
+        .await
+        .map_err(|e| format!("LDAP search failed: {e}"))?
+        .success()
+        .map_err(|e| format!("LDAP search error: {e}"))?;
+    Ok(fallback.into_iter().take(max_entries).collect())
+}
+
 async fn fetch_ldap_directory(
+    app_cfg: &Config,
     cfg: &IdentityProviderConfig,
     bind_password: &str,
 ) -> Result<(Vec<SyncedUserRecord>, Vec<String>), String> {
     let (url, use_starttls) = build_ldap_url(cfg);
+    let tls_cfg = build_rustls_client_config(app_cfg, Some(&cfg.ca_cert_pem))?;
     let settings = LdapConnSettings::new()
         .set_conn_timeout(Duration::from_secs(10))
-        .set_starttls(use_starttls);
+        .set_starttls(use_starttls)
+        .set_config(tls_cfg);
 
     let (conn, mut ldap) = LdapConnAsync::with_settings(settings, &url)
         .await
@@ -1126,24 +1168,22 @@ async fn fetch_ldap_directory(
         cfg.group_search_filter.trim()
     };
 
-    // 1. Fetch users and track DN -> username
-    let user_rs = ldap
-        .search(
-            cfg.user_base_dn.trim(),
-            Scope::Subtree,
-            user_filter,
-            vec![username_attr, "displayName", "cn", "mail"],
-        )
-        .await
-        .map_err(|e| format!("LDAP user search failed: {e}"))?
-        .success()
-        .map_err(|e| format!("LDAP user search error: {e}"))?;
+    // 1. Fetch users with RFC 2696 Paged Results (supports AD forests > MaxPageSize 1000).
+    let user_entries = ldap_paged_search(
+        &mut ldap,
+        cfg.user_base_dn.trim(),
+        user_filter,
+        vec![username_attr, "displayName", "cn", "mail"],
+        MAX_LDAP_ENTRIES,
+    )
+    .await
+    .map_err(|e| format!("LDAP user search failed: {e}"))?;
 
     let mut users: Vec<SyncedUserRecord> = Vec::new();
     let mut dn_to_idx: HashMap<String, usize> = HashMap::new();
     let mut username_to_idx: HashMap<String, usize> = HashMap::new();
 
-    for entry in user_rs.0.into_iter().take(MAX_LDAP_ENTRIES as usize) {
+    for entry in user_entries {
         let se = SearchEntry::construct(entry);
         let username = se
             .attrs
@@ -1180,47 +1220,47 @@ async fn fetch_ldap_directory(
         });
     }
 
-    // 2. Fetch groups if group_base_dn is configured
+    // 2. Fetch groups with RFC 2696 Paged Results if group_base_dn is configured.
     let mut all_groups: HashSet<String> = HashSet::new();
     if !cfg.group_base_dn.trim().is_empty()
-        && let Ok(group_rs) = ldap
-            .search(
-                cfg.group_base_dn.trim(),
-                Scope::Subtree,
-                group_filter,
-                vec![group_name_attr, member_attr, "memberUid"],
-            )
-            .await
-            && let Ok((entries, _)) = group_rs.success() {
-                for entry in entries.into_iter().take(MAX_LDAP_ENTRIES as usize) {
-                    let se = SearchEntry::construct(entry);
-                    let group_name = se
-                        .attrs
-                        .get(group_name_attr)
-                        .and_then(|v| v.first())
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_default();
-                    if group_name.is_empty() {
-                        continue;
-                    }
-                    all_groups.insert(group_name.clone());
+        && let Ok(entries) = ldap_paged_search(
+            &mut ldap,
+            cfg.group_base_dn.trim(),
+            group_filter,
+            vec![group_name_attr, member_attr, "memberUid"],
+            MAX_LDAP_ENTRIES,
+        )
+        .await
+    {
+        for entry in entries {
+            let se = SearchEntry::construct(entry);
+            let group_name = se
+                .attrs
+                .get(group_name_attr)
+                .and_then(|v| v.first())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if group_name.is_empty() {
+                continue;
+            }
+            all_groups.insert(group_name.clone());
 
-                    if let Some(members) = se.attrs.get(member_attr) {
-                        for m in members {
-                            if let Some(&idx) = dn_to_idx.get(&m.to_ascii_lowercase()) {
-                                users[idx].groups.push(group_name.clone());
-                            }
-                        }
-                    }
-                    if let Some(member_uids) = se.attrs.get("memberUid") {
-                        for uid in member_uids {
-                            if let Some(&idx) = username_to_idx.get(&uid.to_ascii_lowercase()) {
-                                users[idx].groups.push(group_name.clone());
-                            }
-                        }
+            if let Some(members) = se.attrs.get(member_attr) {
+                for m in members {
+                    if let Some(&idx) = dn_to_idx.get(&m.to_ascii_lowercase()) {
+                        users[idx].groups.push(group_name.clone());
                     }
                 }
             }
+            if let Some(member_uids) = se.attrs.get("memberUid") {
+                for uid in member_uids {
+                    if let Some(&idx) = username_to_idx.get(&uid.to_ascii_lowercase()) {
+                        users[idx].groups.push(group_name.clone());
+                    }
+                }
+            }
+        }
+    }
 
     let _ = ldap.unbind().await;
     let mut groups_vec: Vec<String> = all_groups.into_iter().collect();
@@ -1237,7 +1277,7 @@ async fn run_sync_for_provider(
     actor_ip: &str,
 ) -> ApiResult<ProviderSyncResponse> {
     let sync_result = match row.provider_type.as_str() {
-        "ldap" => fetch_ldap_directory(cfg, secret).await,
+        "ldap" => fetch_ldap_directory(&state.config, cfg, secret).await,
         other => {
             return Err(ApiError::BadRequest(format!(
                 "Directory sync is not supported for provider type '{other}'."
@@ -1270,6 +1310,7 @@ async fn run_sync_for_provider(
                 users_updated: 0,
                 groups_created: 0,
                 memberships_added: 0,
+                memberships_removed: 0,
                 total_users_seen: 0,
                 total_groups_seen: 0,
             });
@@ -1297,6 +1338,7 @@ async fn run_sync_for_provider(
     let mut users_created = 0usize;
     let mut users_updated = 0usize;
     let mut memberships_added = 0usize;
+    let mut memberships_removed = 0usize;
     let mut disabled_users: Vec<String> = Vec::new();
 
     for u in &users {
@@ -1321,6 +1363,7 @@ async fn run_sync_for_provider(
             users_updated += 1;
         }
 
+        let mut user_group_ids: HashSet<i32> = HashSet::new();
         for g_name in &u.groups {
             let trimmed_g = g_name.trim();
             if trimmed_g.is_empty() || trimmed_g.len() > 128 {
@@ -1337,14 +1380,23 @@ async fn run_sync_for_provider(
                 group_ids.insert(key, gid);
                 gid
             };
-            if upsert_guac_membership(&mut tx, group_id, entity_id).await? {
-                memberships_added += 1;
-            }
+            user_group_ids.insert(group_id);
         }
+
+        let (added, removed) = reconcile_provider_group_memberships(
+            &mut tx,
+            entity_id,
+            &row.id,
+            &user_group_ids,
+            cfg.reconcile_groups,
+        )
+        .await?;
+        memberships_added += added;
+        memberships_removed += removed;
     }
 
     let summary = format!(
-        "Synced {total_users_seen} user(s) (+{users_created} new, {users_updated} updated) and {total_groups_seen} group(s) (+{groups_created} new, +{memberships_added} memberships)."
+        "Synced {total_users_seen} user(s) (+{users_created} new, {users_updated} updated) and {total_groups_seen} group(s) (+{groups_created} new, +{memberships_added}/-{memberships_removed} memberships)."
     );
 
     sqlx::query(
@@ -1369,6 +1421,11 @@ async fn run_sync_for_provider(
     .await?;
 
     tx.commit().await?;
+
+    if memberships_removed > 0 {
+        state.invalidate_policy_cache().await;
+        broadcast_policy_invalidate(state).await;
+    }
 
     for uname in disabled_users {
         terminate_all_user_sessions(
@@ -1396,6 +1453,7 @@ async fn run_sync_for_provider(
             "usersUpdated": users_updated,
             "groupsCreated": groups_created,
             "membershipsAdded": memberships_added,
+            "membershipsRemoved": memberships_removed,
             "totalUsers": total_users_seen,
             "totalGroups": total_groups_seen,
         }),
@@ -1409,6 +1467,7 @@ async fn run_sync_for_provider(
         users_updated,
         groups_created,
         memberships_added,
+        memberships_removed,
         total_users_seen,
         total_groups_seen,
     })

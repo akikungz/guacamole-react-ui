@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
@@ -7,7 +8,6 @@ import {
   fetchRecordingStorage,
   purgeExpiredRecordings,
 } from '../../api/customApi'
-import { getUserGroups } from '../../api/endpoints'
 import { useSession } from '../../auth/useAuth'
 import {
   AlertTriangleIcon,
@@ -21,7 +21,6 @@ import {
   TrashIcon,
   UsersIcon,
 } from '../../components/Icons'
-import { MultiSelectCombobox } from '../../components/MultiSelectCombobox'
 import { SessionWatermark } from '../../components/SessionWatermark'
 import {
   DEFAULT_RECORDING_PATH,
@@ -83,7 +82,17 @@ function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
 }
 
-export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
+export function SecurityTab({
+  isAdmin = true,
+  canManageSecurity,
+  canManageRecordings,
+}: {
+  isAdmin?: boolean
+  canManageSecurity?: boolean
+  canManageRecordings?: boolean
+}) {
+  const effectiveCanManageSecurity = canManageSecurity ?? isAdmin
+  const effectiveCanManageRecordings = canManageRecordings ?? isAdmin
   const qc = useQueryClient()
   const session = useSession()
   const policy = useSecurityPolicy()
@@ -98,30 +107,10 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
   const defaultDs =
     session.availableDataSources.find((d) => !d.endsWith('-shared')) ?? session.dataSource
 
-  const userGroupsQuery = useQuery({
-    queryKey: ['user-groups-options', defaultDs],
-    queryFn: () => getUserGroups(defaultDs),
-    enabled: isAdmin && Boolean(defaultDs),
-    staleTime: 30_000,
-    retry: false,
-  })
-
-  const groupOptions = useMemo(
-    () =>
-      Object.values(userGroupsQuery.data ?? {})
-        .map((g) => ({
-          value: g.identifier,
-          label: g.identifier,
-          meta: g.attributes?.disabled === 'true' ? 'disabled' : undefined,
-        }))
-        .sort((a, b) => a.value.localeCompare(b.value)),
-    [userGroupsQuery.data],
-  )
-
   const capsQuery = useQuery({
     queryKey: ['custom-api-capabilities'],
     queryFn: fetchCustomApiCapabilities,
-    enabled: isAdmin,
+    enabled: effectiveCanManageSecurity,
     staleTime: 30_000,
     retry: false,
   })
@@ -129,12 +118,12 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
   const storageQuery = useQuery({
     queryKey: ['recording-storage'],
     queryFn: fetchRecordingStorage,
-    enabled: isAdmin,
+    enabled: effectiveCanManageSecurity || effectiveCanManageRecordings,
     staleTime: 15_000,
   })
   const storage = storageQuery.data
 
-  const isReadOnlyApi = meta.source === 'api' && !isAdmin
+  const isReadOnlyApi = meta.source === 'api' && !effectiveCanManageSecurity
 
   const applyDraft = (patch: Partial<typeof policy>) => {
     if (isReadOnlyApi) return
@@ -588,7 +577,7 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
                   <RefreshIcon className={clsx('w-3 h-3', storageQuery.isFetching && 'animate-spin')} />
                   Refresh
                 </button>
-                {policy.recordingRetentionDays > 0 && (
+                {effectiveCanManageRecordings && policy.recordingRetentionDays > 0 && (
                   <button
                     type="button"
                     disabled={purging || saving}
@@ -891,47 +880,22 @@ export function SecurityTab({ isAdmin = true }: { isAdmin?: boolean }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-1">
-              <div>
-                <label htmlFor="rbac-auditor-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  Auditor Role Groups
-                </label>
-                <MultiSelectCombobox
-                  id="rbac-auditor-groups"
-                  value={policy.auditorGroups}
-                  onChange={(next) => applyDraft({ auditorGroups: next })}
-                  options={groupOptions}
-                  lowercaseValues
-                  allowCustom
-                  disabled={isReadOnlyApi}
-                  placeholder="Select or type group…"
-                  emptyMessage="No groups yet — type a group name and press Enter."
-                  unknownTagHint="Pre-configured group (not created or synced yet)"
-                />
-                <p className="mt-1 text-[0.65rem] text-ink-500">
-                  Read-only access to Audit Log, Session History &amp; Recordings. Dashed tags are pre-configured before sync.
+            <div className="rounded-lg bg-ink-950/60 p-3.5 border hairline flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <div className="text-xs font-medium text-ink-100">
+                  Enterprise Custom Roles &amp; RBAC Assignments
+                </div>
+                <p className="text-[0.6875rem] text-ink-400">
+                  Built-in roles (Auditor, SOC Analyst L1, SOC Operator L2, Vault Operator, Security &amp; SIEM Admin, Identity Admin) and custom least-privilege roles are now managed centrally under Administration → Roles.
                 </p>
               </div>
-              <div>
-                <label htmlFor="rbac-soc-groups" className="block text-xs font-medium text-ink-300 mb-1.5">
-                  SOC Operator Groups
-                </label>
-                <MultiSelectCombobox
-                  id="rbac-soc-groups"
-                  value={policy.socOperatorGroups}
-                  onChange={(next) => applyDraft({ socOperatorGroups: next })}
-                  options={groupOptions}
-                  lowercaseValues
-                  allowCustom
-                  disabled={isReadOnlyApi}
-                  placeholder="Select or type group…"
-                  emptyMessage="No groups yet — type a group name and press Enter."
-                  unknownTagHint="Pre-configured group (not created or synced yet)"
-                />
-                <p className="mt-1 text-[0.65rem] text-ink-500">
-                  Includes live session monitoring &amp; force disconnect rights.
-                </p>
-              </div>
+              <Link
+                to={`/settings/${encodeURIComponent(defaultDs)}/roles`}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-avocado-300 border hairline hover:bg-ink-800"
+              >
+                <ShieldIcon className="w-3.5 h-3.5" />
+                Manage Roles →
+              </Link>
             </div>
 
             <label className="flex items-start gap-3 rounded-lg bg-ink-950/60 p-3 border hairline cursor-pointer">

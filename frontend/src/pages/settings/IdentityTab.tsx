@@ -75,6 +75,8 @@ function emptyConfig(type: IdentityProviderType): IdentityProviderConfig {
       clientId: 'guacamole-bastion',
       usernameClaim: 'preferred_username',
       groupsClaim: 'groups',
+      reconcileGroups: true,
+      caCertPem: '',
     }
   }
   if (type === 'saml') {
@@ -85,6 +87,8 @@ function emptyConfig(type: IdentityProviderType): IdentityProviderConfig {
       idpCertificatePem: '',
       usernameAttribute: '',
       groupsAttribute: 'groups',
+      reconcileGroups: true,
+      caCertPem: '',
     }
   }
   return {
@@ -99,6 +103,8 @@ function emptyConfig(type: IdentityProviderType): IdentityProviderConfig {
     memberAttribute: 'member',
     userSearchFilter: '(objectClass=person)',
     groupSearchFilter: '(|(objectClass=group)(objectClass=groupOfNames)(objectClass=posixGroup))',
+    reconcileGroups: true,
+    caCertPem: '',
   }
 }
 
@@ -945,6 +951,38 @@ function ProviderModal({
               </div>
             </>
           )}
+
+          <div className="space-y-3 border-t hairline pt-3">
+            <div>
+              <label className="block text-xs font-medium text-ink-300 mb-1">
+                Custom CA Certificate (PEM, optional)
+              </label>
+              <textarea
+                rows={3}
+                value={config.caCertPem ?? ''}
+                onChange={(e) => updateCfg('caCertPem', e.target.value)}
+                placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
+                className="field font-mono text-[0.6875rem]"
+              />
+              <p className="mt-1 text-[0.65rem] text-ink-500">
+                Trust an internal corporate Root CA for LDAPS / StartTLS, OIDC discovery/JWKS, or SAML metadata fetches.
+              </p>
+            </div>
+            <label className="flex items-start gap-2 text-xs text-ink-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.reconcileGroups ?? true}
+                onChange={(e) => updateCfg('reconcileGroups', e.target.checked)}
+                className="mt-0.5 rounded border-ink-600 bg-ink-900 text-avocado-500"
+              />
+              <div>
+                <div className="font-medium">Reconcile group memberships on login / sync</div>
+                <div className="text-[0.6875rem] text-ink-400">
+                  Revokes IdP/AD-managed groups when a user is removed upstream, without touching manually assigned local groups.
+                </div>
+              </div>
+            </label>
+          </div>
 
           {initial?.hasSecret && providerType !== 'saml' && (
             <label className="flex items-center gap-2 text-xs text-ink-300">

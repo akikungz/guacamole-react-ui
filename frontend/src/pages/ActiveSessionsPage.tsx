@@ -30,6 +30,7 @@ import { ACTIVE_SESSION_REFRESH_MS } from '../config'
 import { useBranding } from '../lib/branding'
 import { clientPath, ClientTypes } from '../lib/clientIdentifier'
 import { formatDateTime, formatDuration } from '../lib/format'
+import { BASTION_PERMISSIONS, hasAnyPermission, hasPermission } from '../lib/rbac'
 
 interface EnrichedSession {
   key: string
@@ -68,7 +69,15 @@ export function ActiveSessionsPage() {
     staleTime: 30_000,
     retry: false,
   })
-  const useSocGateway = Boolean(capsQuery.data?.isSocOperator && !capsQuery.data?.isAdmin)
+  const canTerminateSessions =
+    Boolean(capsQuery.data?.isAdmin) ||
+    hasPermission(capsQuery.data, BASTION_PERMISSIONS.SESSIONS_TERMINATE)
+  const useSocGateway =
+    !capsQuery.data?.isAdmin &&
+    hasAnyPermission(capsQuery.data, [
+      BASTION_PERMISSIONS.SESSIONS_VIEW,
+      BASTION_PERMISSIONS.SESSIONS_TERMINATE,
+    ])
 
   const treesQuery = useQuery({
     queryKey: ['connection-trees', session.availableDataSources],
@@ -223,7 +232,7 @@ export function ActiveSessionsPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {selectedItems.length > 0 && (
+            {canTerminateSessions && selectedItems.length > 0 && (
               <button
                 type="button"
                 disabled={killMutation.isPending}
@@ -343,15 +352,17 @@ export function ActiveSessionsPage() {
               <table className="w-full text-left text-xs">
                 <thead className="border-b hairline bg-ink-900/45 text-[0.6875rem] uppercase tracking-wider text-ink-500">
                   <tr>
-                    <th className="w-10 px-4 py-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all sessions"
-                        checked={allSelected}
-                        onChange={toggleAll}
-                        className="h-3.5 w-3.5 rounded accent-avocado-500"
-                      />
-                    </th>
+                    {canTerminateSessions && (
+                      <th className="w-10 px-4 py-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all sessions"
+                          checked={allSelected}
+                          onChange={toggleAll}
+                          className="h-3.5 w-3.5 rounded accent-avocado-500"
+                        />
+                      </th>
+                    )}
                     <th className="px-4 py-2.5 font-semibold">Connection</th>
                     <th className="px-4 py-2.5 font-semibold">User</th>
                     <th className="px-4 py-2.5 font-semibold">Client Host</th>
@@ -372,15 +383,17 @@ export function ActiveSessionsPage() {
                           isChecked && 'bg-avocado-500/8',
                         )}
                       >
-                        <td className="px-4 py-2.5">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select session ${item.session.identifier}`}
-                            checked={isChecked}
-                            onChange={() => toggleOne(item.key)}
-                            className="h-3.5 w-3.5 rounded accent-avocado-500"
-                          />
-                        </td>
+                        {canTerminateSessions && (
+                          <td className="px-4 py-2.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select session ${item.session.identifier}`}
+                              checked={isChecked}
+                              onChange={() => toggleOne(item.key)}
+                              className="h-3.5 w-3.5 rounded accent-avocado-500"
+                            />
+                          </td>
+                        )}
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-2.5">
                             <span className="h-2 w-2 shrink-0 rounded-full bg-avocado-400" />
@@ -419,15 +432,19 @@ export function ActiveSessionsPage() {
                                 Join
                               </Link>
                             )}
-                            <button
-                              type="button"
-                              disabled={killMutation.isPending}
-                              onClick={() => setPendingKill([item])}
-                              className="inline-flex items-center gap-1.5 rounded-md bg-ink-800 px-2.5 py-1 text-xs font-medium text-danger-400 border hairline hover:bg-danger-900/70 transition-colors disabled:opacity-50"
-                            >
-                              <PowerIcon className="w-3.5 h-3.5" />
-                              Disconnect
-                            </button>
+                            {canTerminateSessions ? (
+                              <button
+                                type="button"
+                                disabled={killMutation.isPending}
+                                onClick={() => setPendingKill([item])}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-ink-800 px-2.5 py-1 text-xs font-medium text-danger-400 border hairline hover:bg-danger-900/70 transition-colors disabled:opacity-50"
+                              >
+                                <PowerIcon className="w-3.5 h-3.5" />
+                                Disconnect
+                              </button>
+                            ) : !item.session.connectable ? (
+                              <span className="text-[0.6875rem] text-ink-500">Read-only</span>
+                            ) : null}
                           </div>
                         </td>
                       </tr>

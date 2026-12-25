@@ -9,7 +9,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthUser, TemplateEditorUser, extract_client_ip},
+    auth::{AuthUser, TemplatesManageUser, extract_client_ip},
     error::{ApiError, ApiResult},
     models::{
         TemplateResponse, UpsertTemplateRequest, json_to_opt_string_map, json_to_string_map,
@@ -94,7 +94,7 @@ pub async fn get_template(
 pub async fn create_template(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    TemplatesManageUser(user): TemplatesManageUser,
     Json(payload): Json<UpsertTemplateRequest>,
 ) -> ApiResult<(StatusCode, Json<TemplateResponse>)> {
     let policy = state.get_security_policy().await?;
@@ -145,7 +145,7 @@ pub async fn create_template(
 pub async fn update_template(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    TemplatesManageUser(user): TemplatesManageUser,
     Path(id): Path<String>,
     Json(payload): Json<UpsertTemplateRequest>,
 ) -> ApiResult<Json<TemplateResponse>> {
@@ -201,7 +201,7 @@ pub async fn update_template(
 pub async fn delete_template(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    TemplatesManageUser(user): TemplatesManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let result = sqlx::query("DELETE FROM guac_ui_templates WHERE id = $1")
@@ -234,7 +234,7 @@ pub async fn delete_template(
 pub async fn import_templates(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    TemplatesManageUser(user): TemplatesManageUser,
     Json(items): Json<Vec<UpsertTemplateRequest>>,
 ) -> ApiResult<(StatusCode, Json<Vec<TemplateResponse>>)> {
     if items.is_empty() {

@@ -806,6 +806,7 @@ pub async fn proxy_websocket_tunnel(
     ));
 
     crate::cluster::register_active_tunnel(&state, tracker.clone()).await;
+    state.metrics.inc_tunnel_connect();
 
     let start_event = if parsed.target_type == "a" {
         "SESSION_JOINED"
@@ -962,6 +963,7 @@ pub async fn proxy_websocket_tunnel(
 
         let duration_secs = tracker_bg.started_at.elapsed().as_secs();
         if timed_out {
+            state_bg.metrics.inc_tunnel_termination();
             record_audit_event(
                 &state_bg,
                 "SESSION_IDLE_TIMEOUT",
@@ -1697,6 +1699,7 @@ async fn handle_tokens_post(
             .rate_limiter
             .check_auth_lockout(rate_ip, attempted_username.as_deref())
         {
+            state.metrics.inc_auth_lockout();
             let target_user = attempted_username.as_deref().unwrap_or("unknown");
             let audit_key = format!("auth_lock:{rate_ip}:{}", target_user.to_ascii_lowercase());
             if state.rate_limiter.should_audit_rate_limit(&audit_key) {
@@ -1717,6 +1720,9 @@ async fn handle_tokens_post(
     }
 
     // Attempt real UI-managed LDAP authentication before falling back to local Guacamole auth.
+    if has_username && !has_key && !has_token {
+        state.metrics.inc_auth_attempt();
+    }
     if has_username && !has_key && !has_token
         && let (Some(u), Some(p)) = (attempted_username.as_deref(), attempted_password.as_deref())
             && let Some(ldap_result) = sso::try_ldap_login(state, u, p, actor_ip).await {
@@ -1726,6 +1732,7 @@ async fn handle_tokens_post(
                         return (StatusCode::OK, Json(auth_json)).into_response();
                     }
                     Err(msg) => {
+                        state.metrics.inc_auth_failure();
                         state.rate_limiter.record_auth_failure(rate_ip, Some(u));
                         record_audit_event(
                             state,
@@ -1907,6 +1914,7 @@ async fn handle_tokens_post(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if err_type != "INSUFFICIENT_CREDENTIALS" {
+                state.metrics.inc_auth_failure();
                 state
                     .rate_limiter
                     .record_auth_failure(rate_ip, attempted_username.as_deref());

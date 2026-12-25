@@ -40,9 +40,11 @@ function downloadHistoryCsv(entries: ConnectionHistoryEntry[], dataSource: strin
 export function HistoryTab({
   dataSource,
   useAuditorEndpoint = false,
+  canPlayRecordings = true,
 }: {
   dataSource: string
   useAuditorEndpoint?: boolean
+  canPlayRecordings?: boolean
 }) {
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
@@ -217,7 +219,7 @@ export function HistoryTab({
                       </td>
                       <td className="px-4 py-2.5 font-mono text-ink-400">{entry.remoteHost ?? '—'}</td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                        {logs.length === 0 ? (
+                        {!canPlayRecordings || logs.length === 0 ? (
                           <span className="text-ink-600">—</span>
                         ) : (
                           <div className="inline-flex flex-wrap justify-end gap-1.5">

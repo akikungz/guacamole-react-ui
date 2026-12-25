@@ -782,8 +782,18 @@ async fn resolve_idp_config(
             state.config.allow_unsafe_outbound_urls,
         )
         .await?;
-        let resp = state
-            .http
+        let custom_client;
+        let client = if cfg.ca_cert_pem.trim().is_empty() {
+            &state.http
+        } else {
+            custom_client = crate::tls::build_reqwest_client(
+                &state.config,
+                Some(&cfg.ca_cert_pem),
+                Duration::from_secs(10),
+            )?;
+            &custom_client
+        };
+        let resp = client
             .get(validated_url)
             .timeout(Duration::from_secs(10))
             .send()
@@ -1336,6 +1346,7 @@ pub async fn saml_acs(
     let _ = sqlx::query("DELETE FROM guac_ui_saml_consumed_assertions WHERE expires_at < NOW()")
         .execute(&state.db)
         .await;
+    state.metrics.inc_auth_attempt();
     let recorded_assertion: Option<(String,)> = sqlx::query_as(
         r#"
         INSERT INTO guac_ui_saml_consumed_assertions (assertion_id, provider_id, expires_at)
@@ -1352,6 +1363,7 @@ pub async fn saml_acs(
     .ok()
     .flatten();
     if recorded_assertion.is_none() {
+        state.metrics.inc_auth_failure();
         record_audit_event(
             &state,
             "AUTH_LOGIN_FAILED",
@@ -1374,6 +1386,8 @@ pub async fn saml_acs(
 
     if let Err(err) = jit_provision_user_and_groups(
         &state,
+        &row.id,
+        cfg.reconcile_groups,
         &username,
         full_name.as_deref(),
         email.as_deref(),
