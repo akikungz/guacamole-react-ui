@@ -89,6 +89,13 @@ export function CommandPalette({
   canManageUsers,
   canManageGroups,
   canManageRoles = false,
+  canViewHistory,
+  canViewAudit,
+  canManageSecurity,
+  canManageBranding,
+  canManageIdentity,
+  canManageVault,
+  canManageTemplates,
 }: {
   open: boolean
   onClose: () => void
@@ -100,6 +107,13 @@ export function CommandPalette({
   canManageUsers: boolean
   canManageGroups: boolean
   canManageRoles?: boolean
+  canViewHistory?: boolean
+  canViewAudit?: boolean
+  canManageSecurity?: boolean
+  canManageBranding?: boolean
+  canManageIdentity?: boolean
+  canManageVault?: boolean
+  canManageTemplates?: boolean
 }) {
   const session = useSession()
   const navigate = useNavigate()
@@ -140,6 +154,10 @@ export function CommandPalette({
               href: `/manage/${encodedDs}/connections/new`,
               icon: PlusIcon,
             },
+          ]
+        : []),
+      ...(canManageVault ?? canCreateConnections
+        ? [
             {
               id: 'nav-credentials',
               group: 'Navigation' as const,
@@ -160,6 +178,10 @@ export function CommandPalette({
               href: `/settings/${encodedDs}/connections`,
               icon: ServerIcon,
             },
+          ]
+        : []),
+      ...(canManageTemplates ?? canManageConnections
+        ? [
             {
               id: 'nav-templates',
               group: 'Navigation' as const,
@@ -170,7 +192,7 @@ export function CommandPalette({
             },
           ]
         : []),
-      ...(isAdmin
+      ...(canViewHistory ?? isAdmin
         ? [
             {
               id: 'nav-history',
@@ -182,7 +204,7 @@ export function CommandPalette({
             },
           ]
         : []),
-      ...(isSystemAdmin
+      ...(canViewAudit ?? isSystemAdmin
         ? [
             {
               id: 'nav-audit',
@@ -192,6 +214,10 @@ export function CommandPalette({
               href: `/settings/${encodedDs}/audit`,
               icon: FileTextIcon,
             },
+          ]
+        : []),
+      ...(canManageSecurity ?? isSystemAdmin
+        ? [
             {
               id: 'nav-security',
               group: 'Navigation' as const,
@@ -200,6 +226,22 @@ export function CommandPalette({
               href: '/settings/security',
               icon: ShieldIcon,
             },
+          ]
+        : []),
+      ...(canManageIdentity ?? isSystemAdmin
+        ? [
+            {
+              id: 'nav-identity',
+              group: 'Navigation' as const,
+              title: 'Identity & SSO',
+              subtitle: 'Governance',
+              href: '/settings/identity',
+              icon: UsersIcon,
+            },
+          ]
+        : []),
+      ...(canManageBranding ?? isSystemAdmin
+        ? [
             {
               id: 'nav-branding',
               group: 'Navigation' as const,
@@ -250,7 +292,24 @@ export function CommandPalette({
     ]
 
     return [...targets, ...nav]
-  }, [treesQuery.data, encodedDs, isAdmin, isSystemAdmin, canManageConnections, canCreateConnections, canManageUsers, canManageGroups, canManageRoles])
+  }, [
+    treesQuery.data,
+    encodedDs,
+    isAdmin,
+    isSystemAdmin,
+    canManageConnections,
+    canCreateConnections,
+    canManageUsers,
+    canManageGroups,
+    canManageRoles,
+    canViewHistory,
+    canViewAudit,
+    canManageSecurity,
+    canManageBranding,
+    canManageIdentity,
+    canManageVault,
+    canManageTemplates,
+  ])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

@@ -31,10 +31,12 @@ export function CredentialsTab({
   dataSource,
   permissions,
   currentUsername = '',
+  canManageVault,
 }: {
   dataSource: string
   permissions?: Permissions
   currentUsername?: string
+  canManageVault?: boolean
 }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
@@ -49,7 +51,8 @@ export function CredentialsTab({
 
   const sys = new Set(permissions?.systemPermissions ?? [])
   const isSystemAdmin = sys.has('ADMINISTER')
-  const canEdit = isSystemAdmin || sys.has('CREATE_CONNECTION')
+  const canCreateConn = isSystemAdmin || sys.has('CREATE_CONNECTION')
+  const canEdit = canManageVault ?? canCreateConn
 
   const credsQuery = useQuery({
     queryKey: ['shared-credentials'],
@@ -347,7 +350,7 @@ export function CredentialsTab({
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t hairline pt-3.5">
                   <div>
-                    {canEdit && (
+                    {canCreateConn && (
                       <Link
                         to={`/manage/${ds}/connections/new?credential=${encodeURIComponent(cred.id)}`}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-avocado-500/14 px-3 py-1.5 text-xs font-medium text-avocado-300 ring-1 ring-inset ring-avocado-500/30 hover:bg-avocado-500/22 transition-colors"

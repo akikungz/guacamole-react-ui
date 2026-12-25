@@ -688,27 +688,27 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <SettingsIcon className="w-4 h-4 text-ink-400" />
                     Preferences
                   </Link>
-                  {isSystemAdmin && (
-                    <>
-                      <Link
-                        to="/settings/security"
-                        role="menuitem"
-                        onClick={() => setMenuOpen(false)}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
-                      >
-                        <ShieldIcon className="w-4 h-4 text-ink-400" />
-                        Security &amp; Watermark
-                      </Link>
-                      <Link
-                        to="/settings/branding"
-                        role="menuitem"
-                        onClick={() => setMenuOpen(false)}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
-                      >
-                        <PaletteIcon className="w-4 h-4 text-ink-400" />
-                        Branding &amp; Theme
-                      </Link>
-                    </>
+                  {canManageSecurity && (
+                    <Link
+                      to="/settings/security"
+                      role="menuitem"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                    >
+                      <ShieldIcon className="w-4 h-4 text-ink-400" />
+                      Security &amp; Watermark
+                    </Link>
+                  )}
+                  {canManageBranding && (
+                    <Link
+                      to="/settings/branding"
+                      role="menuitem"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink-200 hover:bg-ink-700/60 hover:text-ink-50 transition-colors"
+                    >
+                      <PaletteIcon className="w-4 h-4 text-ink-400" />
+                      Branding &amp; Theme
+                    </Link>
                   )}
                   {Boolean(session.username) && (
                     <button
@@ -767,6 +767,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         canManageUsers={canManageUsers}
         canManageGroups={canManageGroups}
         canManageRoles={canManageRoles}
+        canViewHistory={canViewHistory}
+        canViewAudit={canViewAudit}
+        canManageSecurity={canManageSecurity}
+        canManageBranding={canManageBranding}
+        canManageIdentity={canManageIdentity}
+        canManageVault={canManageVault}
+        canManageTemplates={canManageTemplates}
       />
 
       {passwordModalOpen && (
