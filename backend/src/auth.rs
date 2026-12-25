@@ -285,7 +285,7 @@ pub async fn verify_token_str(
 
     // Check effective system permissions across the user's primary / available data sources.
     let mut is_admin = false;
-    let mut can_manage_templates = false;
+    let mut guac_system_perms: Vec<String> = Vec::new();
 
     if !is_anonymous {
         let mut sources = vec![auth.data_source.clone()];
@@ -310,15 +310,14 @@ pub async fn verify_token_str(
                     && let Ok(perms) = perm_resp.json::<GuacPermissionsResponse>().await {
                         if perms.system_permissions.iter().any(|p| p == "ADMINISTER") {
                             is_admin = true;
-                            can_manage_templates = true;
-                            break;
                         }
-                        if perms
-                            .system_permissions
-                            .iter()
-                            .any(|p| p == "CREATE_CONNECTION")
-                        {
-                            can_manage_templates = true;
+                        for p in perms.system_permissions {
+                            if !guac_system_perms.contains(&p) {
+                                guac_system_perms.push(p);
+                            }
+                        }
+                        if is_admin {
+                            break;
                         }
                     }
         }
@@ -340,11 +339,15 @@ pub async fn verify_token_str(
             &username,
             &groups,
             is_admin,
-            can_manage_templates,
+            &guac_system_perms,
         )
         .await
     };
 
+    let is_admin = is_admin
+        || permissions
+            .iter()
+            .any(|p| p == crate::rbac::PERM_SYSTEM_ADMINISTER);
     let has_perm = |perm: &str| is_admin || permissions.iter().any(|p| p == perm);
     let is_soc_operator = is_admin
         || has_perm(crate::rbac::PERM_SESSIONS_VIEW)

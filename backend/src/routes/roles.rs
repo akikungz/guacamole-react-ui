@@ -12,15 +12,32 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{RolesManageUser, extract_client_ip},
+    auth::{AuthenticatedUser, RolesManageUser, extract_client_ip},
     cluster::broadcast_policy_invalidate,
     error::{ApiError, ApiResult},
     rbac::{
-        PERMISSION_CATALOG, PermissionMeta, normalize_and_validate_permissions, validate_role_slug,
+        PERMISSION_CATALOG, PermissionMeta, has_active_system_admin_tx,
+        normalize_and_validate_permissions, sync_subject_system_permissions_tx, validate_role_slug,
     },
     routes::audit::record_audit_event,
     state::AppState,
 };
+
+/// Prevent non-`ADMINISTER` callers with `roles.manage` from granting, modifying,
+/// or revoking permissions they do not themselves hold.
+fn ensure_no_privilege_escalation(caller: &AuthenticatedUser, perms: &[String]) -> ApiResult<()> {
+    if caller.is_admin {
+        return Ok(());
+    }
+    for perm in perms {
+        if !caller.has_permission(perm) {
+            return Err(ApiError::Forbidden(format!(
+                "Cannot manage role containing permission '{perm}' that you do not hold."
+            )));
+        }
+    }
+    Ok(())
+}
 
 #[derive(FromRow)]
 struct RoleRow {
@@ -254,6 +271,7 @@ pub async fn create_role(
     }
     let (name, description) = validate_role_name_and_desc(&payload.name, &payload.description)?;
     let permissions = normalize_and_validate_permissions(&payload.permissions)?;
+    ensure_no_privilege_escalation(&user, &permissions)?;
     let id = format!("role-{}", Uuid::new_v4().simple());
 
     let exists: Option<String> =
@@ -345,6 +363,8 @@ pub async fn update_role(
     }
     let (name, description) = validate_role_name_and_desc(&payload.name, &payload.description)?;
     let permissions = normalize_and_validate_permissions(&payload.permissions)?;
+    ensure_no_privilege_escalation(&user, &existing.permissions)?;
+    ensure_no_privilege_escalation(&user, &permissions)?;
 
     let clash: Option<String> = sqlx::query_scalar(
         "SELECT id FROM guac_ui_roles WHERE LOWER(slug) = LOWER($1) AND id <> $2",
@@ -358,6 +378,9 @@ pub async fn update_role(
             "Another role already uses slug '{slug}'."
         )));
     }
+
+    let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
+    let had_admin = has_active_system_admin_tx(&mut tx).await?;
 
     let row: RoleRow = sqlx::query_as(
         r#"
@@ -379,8 +402,30 @@ pub async fn update_role(
     .bind(&description)
     .bind(&permissions)
     .bind(&user.username)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+
+    let affected: Vec<(String, String)> = sqlx::query_as(
+        r#"
+        SELECT subject_type, subject_name
+        FROM guac_ui_role_assignments
+        WHERE role_id = $1
+        "#,
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (stype, sname) in affected {
+        sync_subject_system_permissions_tx(&mut tx, &stype, &sname).await?;
+    }
+
+    if had_admin && !has_active_system_admin_tx(&mut tx).await? {
+        return Err(ApiError::BadRequest(
+            "Cannot remove the last active System Administrator.".into(),
+        ));
+    }
+    tx.commit().await?;
 
     state.invalidate_policy_cache().await;
     broadcast_policy_invalidate(&state).await;
@@ -412,24 +457,51 @@ pub async fn delete_role(
     RolesManageUser(user): RolesManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let existing: Option<(String, String, bool)> =
-        sqlx::query_as("SELECT slug, name, is_system FROM guac_ui_roles WHERE id = $1")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?;
+    let existing: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(
+        "SELECT slug, name, is_system, permissions FROM guac_ui_roles WHERE id = $1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?;
 
-    let (slug, name, is_system) =
+    let (slug, name, is_system, existing_perms) =
         existing.ok_or_else(|| ApiError::NotFound(format!("Role '{id}' not found.")))?;
     if is_system {
         return Err(ApiError::BadRequest(
             "Built-in system roles cannot be deleted.".into(),
         ));
     }
+    ensure_no_privilege_escalation(&user, &existing_perms)?;
+
+    let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
+    let had_admin = has_active_system_admin_tx(&mut tx).await?;
+
+    let affected: Vec<(String, String)> = sqlx::query_as(
+        r#"
+        SELECT subject_type, subject_name
+        FROM guac_ui_role_assignments
+        WHERE role_id = $1
+        "#,
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
 
     sqlx::query("DELETE FROM guac_ui_roles WHERE id = $1")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+
+    for (stype, sname) in affected {
+        sync_subject_system_permissions_tx(&mut tx, &stype, &sname).await?;
+    }
+
+    if had_admin && !has_active_system_admin_tx(&mut tx).await? {
+        return Err(ApiError::BadRequest(
+            "Cannot remove the last active System Administrator.".into(),
+        ));
+    }
+    tx.commit().await?;
 
     state.invalidate_policy_cache().await;
     broadcast_policy_invalidate(&state).await;
@@ -473,8 +545,29 @@ pub async fn update_role_assignments(
     .fetch_optional(&state.db)
     .await?;
     let role = role.ok_or_else(|| ApiError::NotFound(format!("Role '{id}' not found.")))?;
+    ensure_no_privilege_escalation(&user, &role.permissions)?;
 
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
+    let had_admin = has_active_system_admin_tx(&mut tx).await?;
+
+    let old_assigns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT subject_type, subject_name FROM guac_ui_role_assignments WHERE role_id = $1",
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut affected: BTreeSet<(String, String)> = BTreeSet::new();
+    for (stype, sname) in old_assigns {
+        affected.insert((stype, sname));
+    }
+    for u in &users {
+        affected.insert(("user".to_string(), u.clone()));
+    }
+    for g in &groups {
+        affected.insert(("group".to_string(), g.clone()));
+    }
+
     sqlx::query("DELETE FROM guac_ui_role_assignments WHERE role_id = $1")
         .bind(&id)
         .execute(&mut *tx)
@@ -507,6 +600,16 @@ pub async fn update_role_assignments(
         .bind(&user.username)
         .execute(&mut *tx)
         .await?;
+    }
+
+    for (stype, sname) in affected {
+        sync_subject_system_permissions_tx(&mut tx, &stype, &sname).await?;
+    }
+
+    if had_admin && !has_active_system_admin_tx(&mut tx).await? {
+        return Err(ApiError::BadRequest(
+            "Cannot remove the last active System Administrator.".into(),
+        ));
     }
     tx.commit().await?;
 
@@ -599,6 +702,52 @@ pub async fn update_subject_roles(
     }
 
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
+    let had_admin = has_active_system_admin_tx(&mut tx).await?;
+
+    let existing_role_rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+        r#"
+        SELECT r.id, r.permissions
+        FROM guac_ui_role_assignments a
+        JOIN guac_ui_roles r ON r.id = a.role_id
+        WHERE a.subject_type = $1 AND LOWER(a.subject_name) = LOWER($2)
+        "#,
+    )
+    .bind(stype)
+    .bind(sname)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let new_role_set: BTreeSet<&str> = role_ids.iter().map(String::as_str).collect();
+    let old_role_set: BTreeSet<&str> = existing_role_rows
+        .iter()
+        .map(|(rid, _)| rid.as_str())
+        .collect();
+
+    if !user.is_admin {
+        // Reject removing any existing role containing permissions the caller lacks.
+        for (rid, perms) in &existing_role_rows {
+            if !new_role_set.contains(rid.as_str()) {
+                ensure_no_privilege_escalation(&user, perms)?;
+            }
+        }
+        // Reject adding any new role containing permissions the caller lacks.
+        let added_ids: Vec<String> = role_ids
+            .iter()
+            .filter(|rid| !old_role_set.contains(rid.as_str()))
+            .cloned()
+            .collect();
+        if !added_ids.is_empty() {
+            let added_perms: Vec<(Vec<String>,)> =
+                sqlx::query_as("SELECT permissions FROM guac_ui_roles WHERE id = ANY($1)")
+                    .bind(&added_ids)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            for (perms,) in added_perms {
+                ensure_no_privilege_escalation(&user, &perms)?;
+            }
+        }
+    }
+
     sqlx::query(
         r#"
         DELETE FROM guac_ui_role_assignments
@@ -624,6 +773,14 @@ pub async fn update_subject_roles(
         .bind(&user.username)
         .execute(&mut *tx)
         .await?;
+    }
+
+    sync_subject_system_permissions_tx(&mut tx, stype, sname).await?;
+
+    if had_admin && !has_active_system_admin_tx(&mut tx).await? {
+        return Err(ApiError::BadRequest(
+            "Cannot remove the last active System Administrator.".into(),
+        ));
     }
     tx.commit().await?;
 

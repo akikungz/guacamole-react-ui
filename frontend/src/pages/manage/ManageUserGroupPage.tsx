@@ -31,7 +31,12 @@ import { AlertTriangleIcon, ArrowLeftIcon, ShieldIcon, TrashIcon } from '../../c
 import { PermissionsEditor, type PermissionSelection } from '../../components/PermissionsEditor'
 import { SchemaForm } from '../../components/SchemaForm'
 import { diffPermissions, diffStringSet, permissionsToSelection } from '../../lib/adminHelpers'
-import { BASTION_PERMISSIONS, hasPermission } from '../../lib/rbac'
+import {
+  BASTION_PERMISSIONS,
+  extractGuacSystemPermissions,
+  hasPermission,
+  isSystemPermissionId,
+} from '../../lib/rbac'
 
 const EMPTY_PERMS: PermissionSelection = {
   system: new Set(),
@@ -163,7 +168,14 @@ export function ManageUserGroupPage() {
       if (isNew) await createUserGroup(dataSource, payload)
       else await updateUserGroup(dataSource, payload)
 
-      const permDelta = diffPermissions(isNew ? EMPTY_PERMS : initialPerms, perms)
+      const permDelta = diffPermissions(
+        canManageRoles
+          ? { ...(isNew ? EMPTY_PERMS : initialPerms), system: new Set() }
+          : isNew
+            ? EMPTY_PERMS
+            : initialPerms,
+        canManageRoles ? { ...perms, system: new Set() } : perms,
+      )
       const parentDelta = diffStringSet(isNew ? new Set() : initialParentGroups, parentGroups)
       const userDelta = diffStringSet(isNew ? new Set() : initialMemberUsers, memberUsers)
       const childGrpDelta = diffStringSet(isNew ? new Set() : initialMemberGroups, memberGroups)
@@ -183,6 +195,7 @@ export function ManageUserGroupPage() {
       await queryClient.invalidateQueries({ queryKey: ['bastion-roles'] })
       await queryClient.invalidateQueries({ queryKey: ['subject-roles'] })
       await queryClient.invalidateQueries({ queryKey: ['custom-api-capabilities'] })
+      await queryClient.invalidateQueries({ queryKey: ['effective-permissions'] })
       navigate(backHref)
     } catch (err) {
       setError(err instanceof GuacamoleApiError ? err.message : 'Unable to save user group.')
@@ -384,68 +397,127 @@ export function ManageUserGroupPage() {
             </div>
           )}
 
-          {canManageRoles && (rolesListQuery.data?.length ?? 0) > 0 && (
-            <section className="surface p-5 ring-1 ring-white/7 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ShieldIcon className="w-4 h-4 text-avocado-400" />
-                  <h2 className="eyebrow">Bastion Roles (Inherited by Group Members)</h2>
+          {canManageRoles && (rolesListQuery.data?.length ?? 0) > 0 && (() => {
+            const allRoles = rolesListQuery.data ?? []
+            const effectiveSysPerms = extractGuacSystemPermissions(
+              allRoles
+                .filter((r) => selectedRoleIds.has(r.id))
+                .flatMap((r) => r.permissions),
+            )
+            const legacyDirectSys = Array.from(initialPerms.system).filter(
+              (sp) => !effectiveSysPerms.includes(sp),
+            )
+            return (
+              <section className="surface p-5 ring-1 ring-white/7 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldIcon className="w-4 h-4 text-avocado-400" />
+                    <h2 className="eyebrow">
+                      Roles &amp; System Permissions (Inherited by Group Members)
+                    </h2>
+                  </div>
+                  <Link
+                    to={`/settings/${encodeURIComponent(dataSource)}/roles`}
+                    className="text-[0.6875rem] font-medium text-avocado-400 hover:text-avocado-300"
+                  >
+                    Manage roles →
+                  </Link>
                 </div>
-                <Link
-                  to={`/settings/${encodeURIComponent(dataSource)}/roles`}
-                  className="text-[0.6875rem] font-medium text-avocado-400 hover:text-avocado-300"
-                >
-                  Manage roles →
-                </Link>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {(rolesListQuery.data ?? []).map((role) => {
-                  const checked = selectedRoleIds.has(role.id)
-                  return (
-                    <label
-                      key={role.id}
-                      className="flex items-start gap-2.5 rounded-xl bg-ink-950/60 px-3 py-2.5 ring-1 ring-white/7 cursor-pointer hover:ring-white/14"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          setSelectedRoleIds((prev) => {
-                            const next = new Set(prev)
-                            if (next.has(role.id)) next.delete(role.id)
-                            else next.add(role.id)
-                            return next
-                          })
-                        }}
-                        className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-medium text-ink-100">
-                            {role.name}
-                          </span>
-                          {role.isSystem && (
-                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase text-sky-300">
-                              Built-in
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {allRoles.map((role) => {
+                    const checked = selectedRoleIds.has(role.id)
+                    const hasSysPerm = role.permissions.some(isSystemPermissionId)
+                    const canToggleRole =
+                      Boolean(capsQuery.data?.isAdmin) ||
+                      role.permissions.every((p) => hasPermission(capsQuery.data, p))
+                    return (
+                      <label
+                        key={role.id}
+                        title={
+                          !canToggleRole
+                            ? 'Contains permissions you do not hold.'
+                            : undefined
+                        }
+                        className={`flex items-start gap-2.5 rounded-xl bg-ink-950/60 px-3 py-2.5 ring-1 ring-white/7 ${
+                          canToggleRole
+                            ? 'cursor-pointer hover:ring-white/14'
+                            : 'opacity-50 cursor-not-allowed'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!canToggleRole}
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedRoleIds((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(role.id)) next.delete(role.id)
+                              else next.add(role.id)
+                              return next
+                            })
+                          }}
+                          className="mt-0.5 h-4 w-4 rounded accent-avocado-500 disabled:opacity-50"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-ink-100">
+                              {role.name}
                             </span>
-                          )}
+                            {role.isSystem && (
+                              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase text-sky-300">
+                                Built-in
+                              </span>
+                            )}
+                            {hasSysPerm && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase text-amber-300">
+                                System
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[0.65rem] text-ink-500">
+                            {role.permissions.length} permission(s)
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-[0.65rem] text-ink-500">
-                          {role.permissions.length} permission(s)
-                        </div>
-                      </div>
-                    </label>
-                  )
-                })}
-              </div>
-            </section>
-          )}
+                      </label>
+                    )
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 border-t hairline pt-2.5 text-[0.6875rem]">
+                  <span className="font-medium text-ink-400">Projected Guacamole system permissions:</span>
+                  {effectiveSysPerms.length === 0 && legacyDirectSys.length === 0 ? (
+                    <span className="text-ink-500">None</span>
+                  ) : (
+                    <>
+                      {effectiveSysPerms.map((sp) => (
+                        <code
+                          key={sp}
+                          className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[0.625rem] text-amber-300 border border-amber-500/30"
+                        >
+                          {sp}
+                        </code>
+                      ))}
+                      {legacyDirectSys.map((sp) => (
+                        <code
+                          key={`legacy-${sp}`}
+                          title="Direct grant managed outside Custom RBAC"
+                          className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[0.625rem] text-ink-300 border border-dashed hairline"
+                        >
+                          {sp} (direct)
+                        </code>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </section>
+            )
+          })()}
 
           <section className="surface p-5 ring-1 ring-white/7">
             <PermissionsEditor
               selection={perms}
               onChange={setPerms}
               connectionTree={treeQuery.data}
+              hideSystemPermissions={canManageRoles}
             />
           </section>
 

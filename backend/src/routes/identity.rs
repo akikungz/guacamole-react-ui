@@ -990,6 +990,8 @@ pub(crate) async fn upsert_guac_group(
     .fetch_one(&mut **tx)
     .await?;
 
+    crate::rbac::sync_subject_system_permissions_tx(tx, "group", name).await?;
+
     Ok((entity_id, group_id, true))
 }
 
@@ -1074,6 +1076,8 @@ pub(crate) async fn upsert_guac_user(
     .bind(email.unwrap_or(""))
     .execute(&mut **tx)
     .await?;
+
+    crate::rbac::sync_subject_system_permissions_tx(tx, "user", username).await?;
 
     Ok((entity_id, true))
 }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   BASTION_PERMISSIONS,
+  extractGuacSystemPermissions,
   groupPermissionsByCategory,
   hasAnyPermission,
   hasPermission,
+  isSystemPermissionId,
 } from '../rbac'
 
 describe('rbac helpers', () => {
@@ -23,6 +25,7 @@ describe('rbac helpers', () => {
     }
     expect(hasPermission(adminCaps, BASTION_PERMISSIONS.ROLES_MANAGE)).toBe(true)
     expect(hasPermission(adminCaps, BASTION_PERMISSIONS.SIEM_MANAGE)).toBe(true)
+    expect(hasPermission(adminCaps, BASTION_PERMISSIONS.SYSTEM_ADMINISTER)).toBe(true)
   })
 
   it('checks fine-grained permissions strictly for non-admins', () => {
@@ -54,10 +57,23 @@ describe('rbac helpers', () => {
     ).toBe(false)
   })
 
-  it('groups all 14 permissions into categories', () => {
+  it('maps Guacamole system permissions accurately', () => {
+    expect(isSystemPermissionId(BASTION_PERMISSIONS.SYSTEM_ADMINISTER)).toBe(true)
+    expect(isSystemPermissionId(BASTION_PERMISSIONS.CONNECTIONS_CREATE)).toBe(true)
+    expect(isSystemPermissionId(BASTION_PERMISSIONS.AUDIT_READ)).toBe(false)
+    expect(
+      extractGuacSystemPermissions([
+        BASTION_PERMISSIONS.CONNECTIONS_CREATE,
+        BASTION_PERMISSIONS.USERS_CREATE,
+        BASTION_PERMISSIONS.AUDIT_READ,
+      ]),
+    ).toEqual(['CREATE_CONNECTION', 'CREATE_USER'])
+  })
+
+  it('groups all 20 permissions into 5 categories', () => {
     const grouped = groupPermissionsByCategory()
     const total = grouped.reduce((acc, g) => acc + g.items.length, 0)
-    expect(total).toBe(14)
-    expect(grouped.length).toBeGreaterThanOrEqual(4)
+    expect(total).toBe(20)
+    expect(grouped.length).toBe(5)
   })
 })
