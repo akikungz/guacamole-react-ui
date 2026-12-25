@@ -5,6 +5,7 @@ import {
   CustomApiError,
   createRole,
   deleteRole,
+  fetchCustomApiCapabilities,
   fetchRoles,
   updateRole,
   updateRoleAssignments,
@@ -27,6 +28,8 @@ import { MultiSelectCombobox } from '../../components/MultiSelectCombobox'
 import {
   PERMISSION_CATALOG,
   groupPermissionsByCategory,
+  hasPermission,
+  isSystemPermissionId,
   permissionLabel,
 } from '../../lib/rbac'
 
@@ -52,6 +55,14 @@ export function RolesTab({ dataSource }: { dataSource: string }) {
     queryKey: ['bastion-roles'],
     queryFn: fetchRoles,
   })
+
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const callerCaps = capsQuery.data
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteRole(id),
@@ -95,14 +106,18 @@ export function RolesTab({ dataSource }: { dataSource: string }) {
             Built-in System Roles
           </div>
           <div className="mt-1 text-2xl font-semibold text-ink-50">{builtInCount}</div>
-          <p className="mt-0.5 text-xs text-ink-400">Auditor, SOC L1/L2, Vault, Security, Identity</p>
+          <p className="mt-0.5 text-xs text-ink-400">
+            System Admin, Connection Admin, Auditor, SOC L1/L2, Vault, Security, Identity
+          </p>
         </div>
         <div className="surface p-4">
           <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-500">
             Custom Roles
           </div>
           <div className="mt-1 text-2xl font-semibold text-ink-50">{customCount}</div>
-          <p className="mt-0.5 text-xs text-ink-400">Fine-grained policies across 14 permissions</p>
+          <p className="mt-0.5 text-xs text-ink-400">
+            Unified policies across {PERMISSION_CATALOG.length} system &amp; bastion permissions
+          </p>
         </div>
         <div className="surface p-4">
           <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-500">
@@ -257,7 +272,12 @@ export function RolesTab({ dataSource }: { dataSource: string }) {
                   <span
                     key={perm}
                     title={permissionLabel(perm)}
-                    className="rounded-md bg-ink-800/80 px-2 py-0.5 text-[0.6875rem] font-mono text-ink-300 border hairline"
+                    className={clsx(
+                      'rounded-md px-2 py-0.5 text-[0.6875rem] font-mono border',
+                      isSystemPermissionId(perm)
+                        ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
+                        : 'bg-ink-800/80 text-ink-300 hairline',
+                    )}
                   >
                     {perm}
                   </span>
@@ -289,12 +309,14 @@ export function RolesTab({ dataSource }: { dataSource: string }) {
         <RoleEditorModal
           mode={editorState.mode}
           role={editorState.role}
+          callerCaps={callerCaps}
           onClose={() => setEditorState(null)}
           onSaved={(msg) => {
             setEditorState(null)
             setNotice({ ok: true, text: msg })
             void qc.invalidateQueries({ queryKey: ['bastion-roles'] })
             void qc.invalidateQueries({ queryKey: ['custom-api-capabilities'] })
+            void qc.invalidateQueries({ queryKey: ['effective-permissions'] })
           }}
         />
       )}
@@ -319,11 +341,13 @@ export function RolesTab({ dataSource }: { dataSource: string }) {
 function RoleEditorModal({
   mode,
   role,
+  callerCaps,
   onClose,
   onSaved,
 }: {
   mode: 'create' | 'edit' | 'clone'
   role?: BastionRole
+  callerCaps?: import('../../api/customApi').CustomApiCapabilities
   onClose: () => void
   onSaved: (msg: string) => void
 }) {
@@ -472,48 +496,68 @@ function RoleEditorModal({
             </div>
 
             {grouped.map(({ category, items }) => {
-              const ids = items.map((i) => i.id)
-              const allChecked = ids.every((id) => selectedPerms.has(id))
+              const grantableIds = items
+                .filter((i) => !callerCaps || hasPermission(callerCaps, i.id))
+                .map((i) => i.id)
+              const allChecked =
+                grantableIds.length > 0 && grantableIds.every((id) => selectedPerms.has(id))
               return (
                 <div key={category} className="rounded-lg border hairline bg-ink-900/50 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-ink-200">{category}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleCategory(ids, !allChecked)}
-                      className="text-[0.6875rem] font-medium text-avocado-400 hover:text-avocado-300"
-                    >
-                      {allChecked ? 'Clear' : 'Select all'}
-                    </button>
+                    {grantableIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCategory(grantableIds, !allChecked)}
+                        className="text-[0.6875rem] font-medium text-avocado-400 hover:text-avocado-300"
+                      >
+                        {allChecked ? 'Clear' : 'Select all'}
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {items.map((perm) => (
-                      <label
-                        key={perm.id}
-                        className={clsx(
-                          'flex items-start gap-2.5 rounded-lg border p-2.5 cursor-pointer transition-colors',
-                          selectedPerms.has(perm.id)
-                            ? 'border-avocado-500/40 bg-avocado-500/10'
-                            : 'hairline bg-ink-850/60 hover:bg-ink-800/70',
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedPerms.has(perm.id)}
-                          onChange={() => togglePerm(perm.id)}
-                          className="mt-0.5 rounded border-ink-600 bg-ink-900 text-avocado-500 focus:ring-avocado-500"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-ink-100">{perm.label}</div>
-                          <div className="font-mono text-[0.625rem] text-avocado-400/90">
-                            {perm.id}
+                    {items.map((perm) => {
+                      const canGrant = !callerCaps || hasPermission(callerCaps, perm.id)
+                      const isSys = isSystemPermissionId(perm.id)
+                      return (
+                        <label
+                          key={perm.id}
+                          title={!canGrant ? 'You cannot grant a permission you do not hold.' : undefined}
+                          className={clsx(
+                            'flex items-start gap-2.5 rounded-lg border p-2.5 transition-colors',
+                            !canGrant && 'opacity-50 cursor-not-allowed',
+                            canGrant && 'cursor-pointer',
+                            selectedPerms.has(perm.id)
+                              ? isSys
+                                ? 'border-amber-500/40 bg-amber-500/10'
+                                : 'border-avocado-500/40 bg-avocado-500/10'
+                              : 'hairline bg-ink-850/60 hover:bg-ink-800/70',
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!canGrant}
+                            checked={selectedPerms.has(perm.id)}
+                            onChange={() => togglePerm(perm.id)}
+                            className="mt-0.5 rounded border-ink-600 bg-ink-900 text-avocado-500 focus:ring-avocado-500 disabled:opacity-50"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-ink-100">{perm.label}</div>
+                            <div
+                              className={clsx(
+                                'font-mono text-[0.625rem]',
+                                isSys ? 'text-amber-300/90' : 'text-avocado-400/90',
+                              )}
+                            >
+                              {perm.id}
+                            </div>
+                            <div className="mt-0.5 text-[0.6875rem] leading-snug text-ink-400">
+                              {perm.description}
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[0.6875rem] leading-snug text-ink-400">
-                            {perm.description}
-                          </div>
-                        </div>
-                      </label>
-                    ))}
+                        </label>
+                      )
+                    })}
                   </div>
                 </div>
               )

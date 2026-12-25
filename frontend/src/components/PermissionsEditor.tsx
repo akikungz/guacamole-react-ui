@@ -28,6 +28,7 @@ interface PermissionsEditorProps {
   onChange: (next: PermissionSelection) => void
   connectionTree?: ConnectionGroup
   disabled?: boolean
+  hideSystemPermissions?: boolean
 }
 
 export function PermissionsEditor({
@@ -35,6 +36,7 @@ export function PermissionsEditor({
   onChange,
   connectionTree,
   disabled = false,
+  hideSystemPermissions = false,
 }: PermissionsEditorProps) {
   const [filter, setFilter] = useState('')
 
@@ -54,33 +56,35 @@ export function PermissionsEditor({
 
   return (
     <div className="space-y-6">
-      {/* System permissions */}
-      <section className="space-y-3">
-        <h3 className="eyebrow">System permissions</h3>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {ALL_SYSTEM_PERMISSIONS.map((perm) => {
-            const checked = selection.system.has(perm.id)
-            return (
-              <label
-                key={perm.id}
-                className="flex items-start gap-3 rounded-xl bg-ink-950/60 p-3 ring-1 ring-white/7 cursor-pointer hover:ring-white/14 transition-colors"
-              >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={() => toggleSystem(perm.id)}
-                  className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
-                />
-                <div>
-                  <div className="text-xs font-medium text-ink-100">{perm.label}</div>
-                  <div className="text-[0.6875rem] text-ink-400">{perm.description}</div>
-                </div>
-              </label>
-            )
-          })}
-        </div>
-      </section>
+      {/* System permissions (hidden when unified under Custom RBAC Roles) */}
+      {!hideSystemPermissions && (
+        <section className="space-y-3">
+          <h3 className="eyebrow">System permissions</h3>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {ALL_SYSTEM_PERMISSIONS.map((perm) => {
+              const checked = selection.system.has(perm.id)
+              return (
+                <label
+                  key={perm.id}
+                  className="flex items-start gap-3 rounded-xl bg-ink-950/60 p-3 ring-1 ring-white/7 cursor-pointer hover:ring-white/14 transition-colors"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() => toggleSystem(perm.id)}
+                    className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-ink-100">{perm.label}</div>
+                    <div className="text-[0.6875rem] text-ink-400">{perm.description}</div>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Connection / Group / Sharing Profile access */}
       {connectionTree && (

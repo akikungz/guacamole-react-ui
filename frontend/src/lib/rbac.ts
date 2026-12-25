@@ -1,6 +1,15 @@
 import type { CustomApiCapabilities } from '../api/customApi'
+import type { SystemPermissionType } from '../api/types'
 
 export const BASTION_PERMISSIONS = {
+  // Apache Guacamole System Permissions (projected into guacamole_system_permission)
+  SYSTEM_ADMINISTER: 'system.administer',
+  USERS_CREATE: 'users.create',
+  GROUPS_CREATE: 'groups.create',
+  CONNECTIONS_CREATE: 'connections.create',
+  CONNECTION_GROUPS_CREATE: 'connection_groups.create',
+  SHARING_PROFILES_CREATE: 'sharing_profiles.create',
+  // Bastion Gateway & Governance Permissions
   AUDIT_READ: 'audit.read',
   AUDIT_EXPORT: 'audit.export',
   HISTORY_READ: 'history.read',
@@ -19,6 +28,30 @@ export const BASTION_PERMISSIONS = {
 
 export type BastionPermission = (typeof BASTION_PERMISSIONS)[keyof typeof BASTION_PERMISSIONS]
 
+export const GUAC_SYSTEM_PERMISSION_MAP: Record<string, SystemPermissionType> = {
+  [BASTION_PERMISSIONS.SYSTEM_ADMINISTER]: 'ADMINISTER',
+  [BASTION_PERMISSIONS.USERS_CREATE]: 'CREATE_USER',
+  [BASTION_PERMISSIONS.GROUPS_CREATE]: 'CREATE_USER_GROUP',
+  [BASTION_PERMISSIONS.CONNECTIONS_CREATE]: 'CREATE_CONNECTION',
+  [BASTION_PERMISSIONS.CONNECTION_GROUPS_CREATE]: 'CREATE_CONNECTION_GROUP',
+  [BASTION_PERMISSIONS.SHARING_PROFILES_CREATE]: 'CREATE_SHARING_PROFILE',
+}
+
+export function isSystemPermissionId(id: string): boolean {
+  return id in GUAC_SYSTEM_PERMISSION_MAP
+}
+
+export function extractGuacSystemPermissions(
+  perms: ReadonlyArray<string>,
+): SystemPermissionType[] {
+  const out = new Set<SystemPermissionType>()
+  for (const p of perms) {
+    const mapped = GUAC_SYSTEM_PERMISSION_MAP[p]
+    if (mapped) out.add(mapped)
+  }
+  return Array.from(out).sort()
+}
+
 export interface PermissionDefinition {
   id: BastionPermission
   label: string
@@ -27,6 +60,42 @@ export interface PermissionDefinition {
 }
 
 export const PERMISSION_CATALOG: PermissionDefinition[] = [
+  {
+    id: BASTION_PERMISSIONS.SYSTEM_ADMINISTER,
+    label: 'Administer System',
+    category: 'Guacamole System & Resources',
+    description: 'Full administrative access to all Apache Guacamole and Bastion resources (implies all permissions).',
+  },
+  {
+    id: BASTION_PERMISSIONS.USERS_CREATE,
+    label: 'Create Users',
+    category: 'Guacamole System & Resources',
+    description: 'Create new user accounts in Apache Guacamole.',
+  },
+  {
+    id: BASTION_PERMISSIONS.GROUPS_CREATE,
+    label: 'Create User Groups',
+    category: 'Guacamole System & Resources',
+    description: 'Create new user groups in Apache Guacamole.',
+  },
+  {
+    id: BASTION_PERMISSIONS.CONNECTIONS_CREATE,
+    label: 'Create Connections',
+    category: 'Guacamole System & Resources',
+    description: 'Create new remote connections (also implies vault and template management).',
+  },
+  {
+    id: BASTION_PERMISSIONS.CONNECTION_GROUPS_CREATE,
+    label: 'Create Connection Groups',
+    category: 'Guacamole System & Resources',
+    description: 'Create new connection folders and load-balancing pools.',
+  },
+  {
+    id: BASTION_PERMISSIONS.SHARING_PROFILES_CREATE,
+    label: 'Create Sharing Profiles',
+    category: 'Guacamole System & Resources',
+    description: 'Create new session sharing profiles.',
+  },
   {
     id: BASTION_PERMISSIONS.AUDIT_READ,
     label: 'View Audit Log & Verify Chain',
