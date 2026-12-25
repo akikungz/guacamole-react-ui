@@ -191,8 +191,11 @@ export function SettingsPage() {
     isSystemAdmin ||
     sys.has('CREATE_CONNECTION') ||
     hasPermission(caps, BASTION_PERMISSIONS.VAULT_MANAGE)
-  const canManageTemplates =
-    canManageConnections || hasPermission(caps, BASTION_PERMISSIONS.TEMPLATES_MANAGE)
+  const canEditTemplates =
+    isSystemAdmin ||
+    sys.has('CREATE_CONNECTION') ||
+    hasPermission(caps, BASTION_PERMISSIONS.TEMPLATES_MANAGE)
+  const canManageTemplates = canManageConnections || canEditTemplates
 
   const isTabAllowed =
     activeTab === 'preferences' ||
@@ -360,10 +363,15 @@ export function SettingsPage() {
                   dataSource={dataSource}
                   permissions={perms}
                   currentUsername={session.username}
+                  canManageVault={canManageVault}
                 />
               )}
               {activeTab === 'templates' && (
-                <TemplatesTab dataSource={dataSource} permissions={perms} />
+                <TemplatesTab
+                  dataSource={dataSource}
+                  permissions={perms}
+                  canEditTemplates={canEditTemplates}
+                />
               )}
               {activeTab === 'users' && <UsersAdminTab dataSource={dataSource} permissions={perms} />}
               {activeTab === 'userGroups' && (
