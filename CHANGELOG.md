@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-25
+
+Enterprise RBAC release unifying Apache Guacamole system permissions under custom Bastion roles, plus private CA PKI, managed group reconciliation, LDAP paging, configurable proxy CIDRs, and Prometheus metrics.
+
+### Added
+- **Enterprise Custom RBAC Roles** (`backend/migrations/0015_enterprise_rbac_roles.sql`, `backend/src/rbac.rs`, `backend/src/routes/roles.rs`, `frontend/src/pages/settings/RolesTab.tsx`, `frontend/src/lib/rbac.ts`): Added 6 built-in Bastion roles (`auditor`, `soc-analyst`, `soc-operator`, `vault-operator`, `security-admin`, `identity-admin`), custom user-defined roles, direct user/group role assignments, fine-grained permission extractors across all Bastion routes, and aligned UI visibility (sidebar, profile dropdown, `CommandPalette`, `CredentialsTab`, `TemplatesTab`, and `SettingsPage`).
+- **Unified Guacamole System + Bastion RBAC** (`backend/migrations/0016_unified_system_rbac.sql`): Added 2 built-in roles (`system-admin` with all 20 permissions and `connection-admin`), atomic PostgreSQL projection from `guac_ui_roles` into `guacamole_system_permission` tracked via `guac_ui_managed_system_permissions`, Privilege Escalation Guard (`403`), Last-Admin Anti-Lockout Guard (`400`), automatic projection on IdP/SCIM entity creation, and unified **Roles & System Permissions** panels in `ManageUserPage` and `ManageUserGroupPage`.
+- **Enterprise Private CA / PKI Support** (`backend/src/tls.rs`): Added WebPKI + OS native root certificates (`rustls-native-certs 0.8`), global `CUSTOM_CA_CERT_PATH`, and per-provider / per-sink `caCertPem` fields for OIDC, LDAP/LDAPS, Webhook SIEM sinks, and Syslog-over-TLS.
+- **IdP/AD Managed Group Membership Reconciliation** (`guac_ui_managed_group_memberships`): Automatically reconciles group additions and removals from OIDC, SAML 2.0, and LDAP without revoking locally assigned groups.
+- **LDAP Paged Search**: Enabled `ldap3::adapters::PagedResults` (page size `500`, cap `10,000`) for large Active Directory directories (>1,000 objects).
+- **Configurable Trusted Reverse Proxy CIDRs**: Added `TRUSTED_PROXY_CIDRS` generated at startup into `/tmp/trusted_proxies.conf` by `frontend/nginx/15-trusted-proxies.sh` under non-root `uid=101` (supports `none` for direct-LAN deployments).
+- **Prometheus Metrics & DB Pool Tuning**: Added `GET /custom-api/metrics` (`backend/src/metrics.rs`, text exposition `0.0.4`, secured by `METRICS_BEARER_TOKEN` SHA-256 constant-time comparison or `audit.read` token) and `DB_MAX_CONNECTIONS` (clamped `2..=100`).
+
+### Deprecated
+- `guac_ui_security_policy.auditor_groups` and `guac_ui_security_policy.soc_operator_groups` (and the legacy arrays in `PUT /custom-api/security-policy`): Automatically backfilled once by migration `0015` into `guac_ui_role_assignments` (`role-auditor` and `role-soc-operator`) and no longer evaluated at runtime. Manage all role assignments via **Settings → Roles** (`/custom-api/roles`). Columns remain in PostgreSQL for zero-downtime rolling-upgrade compatibility.
+
+### Upgrade & Migration Notes (`v1.0.x` → `v1.1.0`)
+- **Back up PostgreSQL before upgrading** (CNPG snapshot or `pg_dump`). Migrations `0015` and `0016` are strictly additive, idempotent, and zero-downtime safe during Kubernetes rolling updates, and automatically backfill legacy `auditor_groups`/`soc_operator_groups` and existing Guacamole `ADMINISTER` holders into `role-system-admin`.
+- **Forward-only migrations / Rollback policy**: Because SQLx enforces strict migration history matching (`ignore_missing = false`), downgrading `custom-api` back to `v1.0.x` after migrations `0015`–`0016` run will fail on startup with `MigrateError::VersionMissing(15)`. Rolling back to `v1.0.x` requires restoring PostgreSQL from a pre-upgrade backup or PITR snapshot.
+
+### CI & Automation
+- Skipped Docker image builds on pull requests in `.github/workflows/docker-publish.yml` (PRs run lint and unit tests only; Docker builds run on `dev` pushes, `v*.*.*` release tags, and manual `workflow_dispatch`).
+
+### Changed
+- Bumped package versions to `1.1.0` (`backend/Cargo.toml`, `backend/Cargo.lock`, `frontend/package.json`, `frontend/package-lock.json`) and updated pinned release image tags in `k8s/overlays/prod/kustomization.yaml`, `k8s/overlays/ha/kustomization.yaml`, `.env.example`, and `docs/DEPLOYMENT-GUIDE.md` from `1.0.1` to `1.1.0`.
+
 ## [1.0.1] - 2026-12-24
 
 Security patch release resolving all GitHub Code Scanning (CodeQL) and Dependabot alerts.

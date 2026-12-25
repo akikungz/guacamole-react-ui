@@ -179,7 +179,7 @@ $EDITOR .env
 
 # 2) (Recommended) Pin a release tag (only stable v*.*.* releases update :latest)
 export IMAGE_OWNER=akikungz
-export IMAGE_TAG=1.0.1   # pin to a release tag (e.g. 1.0.1); use 'dev' for staging
+export IMAGE_TAG=1.1.0   # pin to a release tag (e.g. 1.1.0); use 'dev' for staging
 
 # 3) Pull images and start the stack
 docker compose -f docker-compose.ghcr.yml pull
@@ -190,7 +190,7 @@ docker compose -f docker-compose.ghcr.yml ps
 curl -sf http://localhost:8080/custom-api/health
 ```
 
-**Upgrade:** Update `IMAGE_TAG` (if pinned), then run `docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d`. Embedded SQLx migrations run automatically when `custom-api` starts.
+**Upgrade:** Update `IMAGE_TAG` (if pinned), then run `docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d`. Embedded SQLx migrations run automatically when `custom-api` starts. Always back up PostgreSQL before Minor or Major upgrades because migrations are forward-only (downgrading across schema-changing releases requires restoring from backup).
 
 ---
 
