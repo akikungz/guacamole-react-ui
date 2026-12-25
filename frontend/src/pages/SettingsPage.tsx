@@ -22,6 +22,7 @@ import {
 } from '../components/Icons'
 import { canAdminDataSource } from '../lib/adminHelpers'
 import { useBranding } from '../lib/branding'
+import { BASTION_PERMISSIONS, hasPermission } from '../lib/rbac'
 import { AuditLogTab } from './settings/AuditLogTab'
 import { BrandingTab } from './settings/BrandingTab'
 import { ConnectionsAdminTab } from './settings/ConnectionsAdminTab'
@@ -29,6 +30,7 @@ import { CredentialsTab } from './settings/CredentialsTab'
 import { HistoryTab } from './settings/HistoryTab'
 import { IdentityTab } from './settings/IdentityTab'
 import { PreferencesTab } from './settings/PreferencesTab'
+import { RolesTab } from './settings/RolesTab'
 import { SecurityTab } from './settings/SecurityTab'
 import { TemplatesTab } from './settings/TemplatesTab'
 import { UserGroupsAdminTab } from './settings/UserGroupsAdminTab'
@@ -45,6 +47,7 @@ type SettingsTabId =
   | 'credentials'
   | 'identity'
   | 'templates'
+  | 'roles'
   | 'users'
   | 'userGroups'
 
@@ -88,6 +91,10 @@ const SECTION_META: Record<SettingsTabId, { title: string; subtitle: string }> =
   templates: {
     title: 'Connection Templates',
     subtitle: 'Standardize connection configurations and provision single or batch targets from templates.',
+  },
+  roles: {
+    title: 'Roles & Permissions',
+    subtitle: 'Create custom least-privilege Bastion roles and assign them to users or IdP-synced groups.',
   },
   users: {
     title: 'Users',
@@ -153,6 +160,7 @@ export function SettingsPage() {
     rawTab === 'credentials' ||
     rawTab === 'identity' ||
     rawTab === 'templates' ||
+    rawTab === 'roles' ||
     rawTab === 'users' ||
     rawTab === 'userGroups' ||
     rawTab === 'sessions'
@@ -161,23 +169,43 @@ export function SettingsPage() {
 
   const section = SECTION_META[activeTab]
   const isSystemAdmin = sys.has('ADMINISTER')
-  const isSocOperator = isSystemAdmin || Boolean(caps?.isSocOperator)
-  const isAuditor = isSystemAdmin || Boolean(caps?.isAuditor) || isSocOperator
-  const canCreateConnections = isSystemAdmin || sys.has('CREATE_CONNECTION')
-  const canViewHistory = isAdmin || isAuditor
-  const canViewAudit = isSystemAdmin || isAuditor
+  const canReadAudit = isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.AUDIT_READ)
+  const canExportAudit = isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.AUDIT_EXPORT)
+  const canManageSiem = isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.SIEM_MANAGE)
+  const canViewAudit = canReadAudit || canManageSiem
+  const canViewHistory =
+    isAdmin || isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.HISTORY_READ)
+  const canPlayRecordings =
+    isAdmin || isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.RECORDINGS_PLAY)
+  const canManageSecurity =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.SECURITY_MANAGE)
+  const canManageRecordings =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.RECORDINGS_MANAGE)
+  const canManageIdentity =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.IDENTITY_MANAGE)
+  const canManageBranding =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.BRANDING_MANAGE)
+  const canManageRoles =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.ROLES_MANAGE)
+  const canManageVault =
+    isSystemAdmin ||
+    sys.has('CREATE_CONNECTION') ||
+    hasPermission(caps, BASTION_PERMISSIONS.VAULT_MANAGE)
+  const canManageTemplates =
+    canManageConnections || hasPermission(caps, BASTION_PERMISSIONS.TEMPLATES_MANAGE)
 
   const isTabAllowed =
     activeTab === 'preferences' ||
     activeTab === 'sessions' ||
-    (activeTab === 'security' && isSystemAdmin) ||
-    (activeTab === 'branding' && isSystemAdmin) ||
-    (activeTab === 'identity' && isSystemAdmin) ||
+    (activeTab === 'security' && (canManageSecurity || canManageRecordings)) ||
+    (activeTab === 'branding' && canManageBranding) ||
+    (activeTab === 'identity' && canManageIdentity) ||
+    (activeTab === 'roles' && canManageRoles) ||
     (activeTab === 'audit' && canViewAudit) ||
     (activeTab === 'history' && canViewHistory) ||
     (activeTab === 'connections' && canManageConnections) ||
-    (activeTab === 'credentials' && canCreateConnections) ||
-    (activeTab === 'templates' && canManageConnections) ||
+    (activeTab === 'credentials' && canManageVault) ||
+    (activeTab === 'templates' && canManageTemplates) ||
     (activeTab === 'users' && canManageUsers) ||
     (activeTab === 'userGroups' && canManageGroups)
 
@@ -187,15 +215,16 @@ export function SettingsPage() {
 
   const tabs: Array<{ id: SettingsTabId; label: string; icon: typeof SlidersIcon; visible: boolean }> = [
     { id: 'preferences', label: 'Preferences', icon: SlidersIcon, visible: true },
-    { id: 'security', label: 'Security', icon: ShieldIcon, visible: isSystemAdmin },
-    { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: isSystemAdmin },
-    { id: 'identity', label: 'Identity & SSO', icon: ShieldIcon, visible: isSystemAdmin },
+    { id: 'security', label: 'Security', icon: ShieldIcon, visible: canManageSecurity || canManageRecordings },
+    { id: 'branding', label: 'Branding', icon: PaletteIcon, visible: canManageBranding },
+    { id: 'identity', label: 'Identity & SSO', icon: ShieldIcon, visible: canManageIdentity },
     { id: 'sessions', label: 'Sessions', icon: ActivityIcon, visible: true },
     { id: 'history', label: 'History', icon: HistoryIcon, visible: canViewHistory },
     { id: 'audit', label: 'Audit Log', icon: FileTextIcon, visible: canViewAudit },
     { id: 'connections', label: 'Connections', icon: MonitorIcon, visible: canManageConnections },
-    { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canCreateConnections },
-    { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageConnections },
+    { id: 'credentials', label: 'Shared Accounts', icon: KeyIcon, visible: canManageVault },
+    { id: 'templates', label: 'Templates', icon: LayersIcon, visible: canManageTemplates },
+    { id: 'roles', label: 'Roles', icon: ShieldIcon, visible: canManageRoles },
     { id: 'users', label: 'Users', icon: UserIcon, visible: canManageUsers },
     { id: 'userGroups', label: 'Groups', icon: UsersIcon, visible: canManageGroups },
   ]
@@ -298,13 +327,31 @@ export function SettingsPage() {
           ) : (
             <>
               {activeTab === 'preferences' && <PreferencesTab />}
-              {activeTab === 'security' && <SecurityTab isAdmin={isSystemAdmin} />}
-              {activeTab === 'branding' && <BrandingTab isAdmin={isSystemAdmin} />}
-              {activeTab === 'identity' && <IdentityTab isAdmin={isSystemAdmin} />}
-              {activeTab === 'history' && (
-                <HistoryTab dataSource={dataSource} useAuditorEndpoint={!isAdmin} />
+              {activeTab === 'security' && (
+                <SecurityTab
+                  isAdmin={canManageSecurity}
+                  canManageSecurity={canManageSecurity}
+                  canManageRecordings={canManageRecordings}
+                />
               )}
-              {activeTab === 'audit' && <AuditLogTab isAdmin={isSystemAdmin} />}
+              {activeTab === 'branding' && <BrandingTab isAdmin={canManageBranding} />}
+              {activeTab === 'identity' && <IdentityTab isAdmin={canManageIdentity} />}
+              {activeTab === 'roles' && <RolesTab dataSource={dataSource} />}
+              {activeTab === 'history' && (
+                <HistoryTab
+                  dataSource={dataSource}
+                  useAuditorEndpoint={!isAdmin}
+                  canPlayRecordings={canPlayRecordings}
+                />
+              )}
+              {activeTab === 'audit' && (
+                <AuditLogTab
+                  isAdmin={canManageSiem}
+                  canReadAudit={canReadAudit}
+                  canExportAudit={canExportAudit}
+                  canManageSiem={canManageSiem}
+                />
+              )}
               {activeTab === 'connections' && (
                 <ConnectionsAdminTab dataSource={dataSource} permissions={perms} />
               )}

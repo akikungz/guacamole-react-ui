@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    auth::{AdminUser, AuditorUser, extract_client_ip},
+    auth::{RecordingStorageReadUser, RecordingsManageUser, extract_client_ip},
     error::{ApiError, ApiResult},
     routes::{audit::record_audit_event, compliance::is_safe_uuid_dir},
     state::AppState,
@@ -181,7 +181,7 @@ async fn fetch_configured_retention_days(state: &AppState) -> ApiResult<i16> {
 /// GET /custom-api/storage/recordings (Admin & Auditor)
 pub async fn get_recording_storage(
     State(state): State<AppState>,
-    AuditorUser(_user): AuditorUser,
+    RecordingStorageReadUser(_user): RecordingStorageReadUser,
 ) -> ApiResult<Json<RecordingStorageStatus>> {
     let retention_days = fetch_configured_retention_days(&state).await?;
     let rec_path = state.config.recording_search_path.clone();
@@ -366,7 +366,7 @@ async fn execute_recording_purge(
 pub async fn purge_expired_recordings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    RecordingsManageUser(user): RecordingsManageUser,
     payload: Option<Json<PurgeRecordingsRequest>>,
 ) -> ApiResult<Json<PurgeRecordingsResponse>> {
     let requested = payload.and_then(|Json(p)| p.retention_days);

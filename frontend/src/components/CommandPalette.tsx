@@ -88,6 +88,7 @@ export function CommandPalette({
   canCreateConnections,
   canManageUsers,
   canManageGroups,
+  canManageRoles = false,
 }: {
   open: boolean
   onClose: () => void
@@ -98,6 +99,7 @@ export function CommandPalette({
   canCreateConnections: boolean
   canManageUsers: boolean
   canManageGroups: boolean
+  canManageRoles?: boolean
 }) {
   const session = useSession()
   const navigate = useNavigate()
@@ -220,6 +222,18 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(canManageRoles
+        ? [
+            {
+              id: 'nav-roles',
+              group: 'Navigation' as const,
+              title: 'Roles & Permissions',
+              subtitle: 'Administration',
+              href: `/settings/${encodedDs}/roles`,
+              icon: ShieldIcon,
+            },
+          ]
+        : []),
       ...(canManageGroups
         ? [
             {
@@ -236,7 +250,7 @@ export function CommandPalette({
     ]
 
     return [...targets, ...nav]
-  }, [treesQuery.data, encodedDs, isAdmin, isSystemAdmin, canManageConnections, canCreateConnections, canManageUsers, canManageGroups])
+  }, [treesQuery.data, encodedDs, isAdmin, isSystemAdmin, canManageConnections, canCreateConnections, canManageUsers, canManageGroups, canManageRoles])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

@@ -18,7 +18,10 @@ use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    auth::{AuditorUser, SocOperatorUser, extract_client_ip},
+    auth::{
+        HistoryReadUser, RecordingsPlayUser, SessionsTerminateUser, SessionsViewUser,
+        extract_client_ip,
+    },
     cluster::{list_cluster_active_tunnels, request_kill_tunnel},
     error::{ApiError, ApiResult},
     routes::audit::record_audit_event,
@@ -134,7 +137,7 @@ fn resolve_recording_file(base_dir: &str, uuid: &str, log_name: &str) -> Option<
 /// `ADMINISTER` or connection `READ` grants in Apache Guacamole.
 pub async fn list_auditor_history(
     State(state): State<AppState>,
-    AuditorUser(_user): AuditorUser,
+    HistoryReadUser(_user): HistoryReadUser,
     Query(query): Query<HistoryQueryParams>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let limit = query.limit.unwrap_or(500).clamp(1, 2000);
@@ -259,7 +262,7 @@ pub async fn list_auditor_history(
 pub async fn stream_auditor_recording(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AuditorUser(user): AuditorUser,
+    RecordingsPlayUser(user): RecordingsPlayUser,
     Path((history_id, log_name)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     if !is_safe_log_segment(&log_name) {
@@ -336,7 +339,7 @@ pub struct TerminateSessionRequest {
 /// Lists all live gateway-tracked tunnel sessions enriched with connection metadata from PostgreSQL.
 pub async fn list_soc_sessions(
     State(state): State<AppState>,
-    SocOperatorUser(_user): SocOperatorUser,
+    SessionsViewUser(_user): SessionsViewUser,
 ) -> ApiResult<Json<Vec<Value>>> {
     let conn_rows: Vec<(i32, String, String)> = sqlx::query_as(
         "SELECT connection_id, connection_name, LOWER(protocol) FROM guacamole_connection",
@@ -386,13 +389,14 @@ pub async fn list_soc_sessions(
 pub async fn terminate_soc_session(
     State(state): State<AppState>,
     headers: HeaderMap,
-    SocOperatorUser(user): SocOperatorUser,
+    SessionsTerminateUser(user): SessionsTerminateUser,
     Path(session_id): Path<String>,
     Json(payload): Json<TerminateSessionRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let record = request_kill_tunnel(&state, &session_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Active session '{session_id}' not found.")))?;
+    state.metrics.inc_tunnel_termination();
 
     let reason = {
         let trimmed = payload.reason.trim();

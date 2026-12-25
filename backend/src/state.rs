@@ -40,7 +40,9 @@ pub struct SecurityPolicySnapshot {
     pub require_access_reason: bool,
     pub allowed_protocols: Vec<String>,
     pub audit_retention_days: i16,
+    #[allow(dead_code)]
     pub auditor_groups: Vec<String>,
+    #[allow(dead_code)]
     pub soc_operator_groups: Vec<String>,
     pub enforce_sso_for_non_admins: bool,
 }
@@ -145,6 +147,7 @@ pub struct AppState {
     pub active_tunnels: Arc<RwLock<HashMap<String, Arc<ActiveTunnelTracker>>>>,
     pub rate_limiter: Arc<crate::ratelimit::RateLimiter>,
     pub sink_semaphore: Arc<tokio::sync::Semaphore>,
+    pub metrics: Arc<crate::metrics::MetricsRegistry>,
 }
 
 impl AppState {
@@ -158,10 +161,19 @@ impl AppState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("api-{}", Uuid::new_v4()));
-        let http = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("failed to build reqwest client");
+        let http = match crate::tls::build_reqwest_client(&config, None, Duration::from_secs(10)) {
+            Ok(client) => client,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to initialize HTTP client with custom CA bundle; falling back to default roots"
+                );
+                Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .expect("failed to build reqwest client")
+            }
+        };
         let proxy_http = Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .read_timeout(Duration::from_secs(3600))
@@ -181,6 +193,7 @@ impl AppState {
             active_tunnels: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter,
             sink_semaphore: Arc::new(tokio::sync::Semaphore::new(32)),
+            metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
         }
     }
 
@@ -357,6 +370,8 @@ mod tests {
                             can_manage_templates: false,
                             is_anonymous: false,
                             groups: vec![],
+                            roles: vec![],
+                            permissions: vec![],
                         },
                         expires_at: exp,
                     },
@@ -373,6 +388,8 @@ mod tests {
                             can_manage_templates: false,
                             is_anonymous: false,
                             groups: vec![],
+                            roles: vec![],
+                            permissions: vec![],
                         },
                         expires_at: exp,
                     },

@@ -2,6 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  fetchCustomApiCapabilities,
+  fetchRoles,
+  fetchSubjectRoles,
+  updateSubjectRoles,
+} from '../../api/customApi'
+import {
   createUser,
   deleteUser,
   getConnectionTree,
@@ -16,10 +22,11 @@ import {
 } from '../../api/endpoints'
 import { GuacamoleApiError } from '../../api/http'
 import { AppShell } from '../../components/AppShell'
-import { AlertTriangleIcon, ArrowLeftIcon, CopyIcon, TrashIcon } from '../../components/Icons'
+import { AlertTriangleIcon, ArrowLeftIcon, CopyIcon, ShieldIcon, TrashIcon } from '../../components/Icons'
 import { PermissionsEditor, type PermissionSelection } from '../../components/PermissionsEditor'
 import { SchemaForm } from '../../components/SchemaForm'
 import { diffPermissions, diffStringSet, permissionsToSelection } from '../../lib/adminHelpers'
+import { BASTION_PERMISSIONS, hasPermission } from '../../lib/rbac'
 
 const EMPTY_PERMS: PermissionSelection = {
   system: new Set(),
@@ -47,6 +54,8 @@ export function ManageUserPage() {
   const [perms, setPerms] = useState<PermissionSelection>(EMPTY_PERMS)
   const [initialGroups, setInitialGroups] = useState<Set<string>>(new Set())
   const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set())
+  const [selectedRoleIds, setSelectedRoleIds] = useState<Set<string>>(new Set())
+  const [rolesHydratedKey, setRolesHydratedKey] = useState<string | null>(null)
   const [hydratedKey, setHydratedKey] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -67,6 +76,27 @@ export function ManageUserPage() {
   const allGroupsQuery = useQuery({
     queryKey: ['admin-user-groups', dataSource],
     queryFn: () => getUserGroups(dataSource),
+  })
+
+  const capsQuery = useQuery({
+    queryKey: ['custom-api-capabilities'],
+    queryFn: fetchCustomApiCapabilities,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const canManageRoles = hasPermission(capsQuery.data, BASTION_PERMISSIONS.ROLES_MANAGE)
+
+  const rolesListQuery = useQuery({
+    queryKey: ['bastion-roles'],
+    queryFn: fetchRoles,
+    enabled: canManageRoles,
+    staleTime: 30_000,
+  })
+
+  const subjectRolesQuery = useQuery({
+    queryKey: ['subject-roles', 'user', sourceUser],
+    queryFn: () => fetchSubjectRoles('user', sourceUser!),
+    enabled: canManageRoles && Boolean(sourceUser),
   })
 
   const detailQuery = useQuery({
@@ -95,6 +125,11 @@ export function ManageUserPage() {
     const grpSet = new Set(detailQuery.data.parentGroups)
     setInitialGroups(cloneUser ? new Set() : grpSet)
     setSelectedGroups(grpSet)
+  }
+
+  if (canManageRoles && subjectRolesQuery.data && rolesHydratedKey !== loadKey) {
+    setRolesHydratedKey(loadKey)
+    setSelectedRoleIds(new Set(subjectRolesQuery.data.roleIds))
   }
 
   useEffect(() => {
@@ -134,10 +169,16 @@ export function ManageUserPage() {
       await Promise.all([
         patchEntityPermissions(dataSource, 'users', trimmed, permDelta.add, permDelta.remove),
         patchParentUserGroups(dataSource, 'users', trimmed, groupDelta.add, groupDelta.remove),
+        ...(canManageRoles
+          ? [updateSubjectRoles('user', trimmed, Array.from(selectedRoleIds))]
+          : []),
       ])
 
       await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       await queryClient.invalidateQueries({ queryKey: ['user-detail'] })
+      await queryClient.invalidateQueries({ queryKey: ['bastion-roles'] })
+      await queryClient.invalidateQueries({ queryKey: ['subject-roles'] })
+      await queryClient.invalidateQueries({ queryKey: ['custom-api-capabilities'] })
       navigate(backHref)
     } catch (err) {
       setError(err instanceof GuacamoleApiError ? err.message : 'Unable to save user.')
@@ -324,6 +365,64 @@ export function ManageUserPage() {
                         className="h-4 w-4 rounded accent-avocado-500"
                       />
                       <span className="truncate font-mono text-xs text-ink-100">{g.identifier}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Enterprise Bastion Roles */}
+          {canManageRoles && (rolesListQuery.data?.length ?? 0) > 0 && (
+            <section className="surface p-5 ring-1 ring-white/7 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldIcon className="w-4 h-4 text-avocado-400" />
+                  <h2 className="eyebrow">Bastion Roles (Direct Assignment)</h2>
+                </div>
+                <Link
+                  to={`/settings/${ds}/roles`}
+                  className="text-[0.6875rem] font-medium text-avocado-400 hover:text-avocado-300"
+                >
+                  Manage roles →
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {(rolesListQuery.data ?? []).map((role) => {
+                  const checked = selectedRoleIds.has(role.id)
+                  return (
+                    <label
+                      key={role.id}
+                      className="flex items-start gap-2.5 rounded-xl bg-ink-950/60 px-3 py-2.5 ring-1 ring-white/7 cursor-pointer hover:ring-white/14"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedRoleIds((prev) => {
+                            const next = new Set(prev)
+                            if (next.has(role.id)) next.delete(role.id)
+                            else next.add(role.id)
+                            return next
+                          })
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded accent-avocado-500"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-ink-100">
+                            {role.name}
+                          </span>
+                          {role.isSystem && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase text-sky-300">
+                              Built-in
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[0.65rem] text-ink-500">
+                          {role.permissions.length} permission(s)
+                        </div>
+                      </div>
                     </label>
                   )
                 })}

@@ -13,6 +13,7 @@ import { useAuth, useSession } from '../auth/useAuth'
 import { canAdminDataSource } from '../lib/adminHelpers'
 import { updateBranding, useBranding } from '../lib/branding'
 import { initials } from '../lib/format'
+import { BASTION_PERMISSIONS, hasAnyPermission, hasPermission } from '../lib/rbac'
 import { BrandMark } from './Brand'
 import { CommandPalette } from './CommandPalette'
 import {
@@ -116,6 +117,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
       connections: { group: 'Administration', label: 'Connections Inventory' },
       credentials: { group: 'Administration', label: 'Shared Accounts' },
       templates: { group: 'Administration', label: 'Templates' },
+      roles: { group: 'Administration', label: 'Roles & Permissions' },
       users: { group: 'Administration', label: 'Users' },
       userGroups: { group: 'Administration', label: 'User Groups' },
     }
@@ -182,8 +184,57 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isAdmin = canAdminDataSource(perms)
   const sys = new Set(perms?.systemPermissions ?? [])
   const isSystemAdmin = sys.has('ADMINISTER')
-  const isSocOperator = isSystemAdmin || Boolean(caps?.isSocOperator)
-  const isAuditor = isSystemAdmin || Boolean(caps?.isAuditor) || isSocOperator
+  const isSocOperator =
+    isSystemAdmin ||
+    hasAnyPermission(caps, [
+      BASTION_PERMISSIONS.SESSIONS_VIEW,
+      BASTION_PERMISSIONS.SESSIONS_TERMINATE,
+    ])
+  const isAuditor =
+    isSystemAdmin ||
+    hasAnyPermission(caps, [
+      BASTION_PERMISSIONS.AUDIT_READ,
+      BASTION_PERMISSIONS.HISTORY_READ,
+    ])
+  const roleLabel = isSystemAdmin
+    ? 'System Admin'
+    : (caps?.roles?.length ?? 0) > 0
+      ? caps!.roles!.join(', ')
+      : isSocOperator
+        ? 'SOC Operator'
+        : isAuditor
+          ? 'Auditor (Read-only)'
+          : isAdmin
+            ? 'Administrator'
+            : 'Standard User'
+  const canViewAudit =
+    isSystemAdmin ||
+    hasAnyPermission(caps, [BASTION_PERMISSIONS.AUDIT_READ, BASTION_PERMISSIONS.SIEM_MANAGE])
+  const canViewHistory =
+    isAdmin || isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.HISTORY_READ)
+  const canManageSecurity =
+    isSystemAdmin ||
+    hasAnyPermission(caps, [
+      BASTION_PERMISSIONS.SECURITY_MANAGE,
+      BASTION_PERMISSIONS.RECORDINGS_MANAGE,
+    ])
+  const canManageIdentity =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.IDENTITY_MANAGE)
+  const canManageBranding =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.BRANDING_MANAGE)
+  const canManageRoles =
+    isSystemAdmin || hasPermission(caps, BASTION_PERMISSIONS.ROLES_MANAGE)
+  const canManageVault =
+    isSystemAdmin ||
+    sys.has('CREATE_CONNECTION') ||
+    hasPermission(caps, BASTION_PERMISSIONS.VAULT_MANAGE)
+  const canManageTemplates =
+    isSystemAdmin ||
+    sys.has('CREATE_CONNECTION') ||
+    sys.has('CREATE_CONNECTION_GROUP') ||
+    sys.has('CREATE_SHARING_PROFILE') ||
+    isAdmin ||
+    hasPermission(caps, BASTION_PERMISSIONS.TEMPLATES_MANAGE)
 
   const canManageUsers =
     isSystemAdmin ||
@@ -214,10 +265,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   ]
 
   const adminItems: NavItem[] = [
-    ...(isAdmin || isAuditor
+    ...(canViewHistory
       ? [{ to: `/settings/${encodedDs}/history`, label: 'Session History', icon: HistoryIcon }]
       : []),
-    ...(isSystemAdmin || isAuditor
+    ...(canViewAudit
       ? [{ to: `/settings/${encodedDs}/audit`, label: 'Audit Log', icon: FileTextIcon }]
       : []),
     ...(canManageConnections
@@ -228,11 +279,16 @@ export function AppShell({ children }: { children: ReactNode }) {
             icon: ServerIcon,
             matchPrefix: `/manage/${encodedDs}/connection`,
           },
-          ...(canCreateConnections
-            ? [{ to: `/settings/${encodedDs}/credentials`, label: 'Shared Accounts', icon: KeyIcon }]
-            : []),
-          { to: `/settings/${encodedDs}/templates`, label: 'Templates', icon: LayersIcon },
         ]
+      : []),
+    ...(canManageVault
+      ? [{ to: `/settings/${encodedDs}/credentials`, label: 'Shared Accounts', icon: KeyIcon }]
+      : []),
+    ...(canManageTemplates
+      ? [{ to: `/settings/${encodedDs}/templates`, label: 'Templates', icon: LayersIcon }]
+      : []),
+    ...(canManageRoles
+      ? [{ to: `/settings/${encodedDs}/roles`, label: 'Roles', icon: ShieldIcon }]
       : []),
     ...(canManageUsers
       ? [
@@ -257,12 +313,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   ]
 
   const configItems: NavItem[] = [
-    ...(isSystemAdmin
-      ? [
-          { to: '/settings/security', label: 'Security & Watermark', icon: ShieldIcon },
-          { to: '/settings/identity', label: 'Identity & SSO', icon: UsersIcon },
-          { to: '/settings/branding', label: 'Branding & Theme', icon: PaletteIcon },
-        ]
+    ...(canManageSecurity
+      ? [{ to: '/settings/security', label: 'Security & Watermark', icon: ShieldIcon }]
+      : []),
+    ...(canManageIdentity
+      ? [{ to: '/settings/identity', label: 'Identity & SSO', icon: UsersIcon }]
+      : []),
+    ...(canManageBranding
+      ? [{ to: '/settings/branding', label: 'Branding & Theme', icon: PaletteIcon }]
       : []),
     { to: '/settings/preferences', label: 'Preferences', icon: SlidersIcon },
   ]
@@ -441,15 +499,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               />
               <div className="min-w-0">
                 <div className="truncate text-[0.6875rem] font-medium text-ink-200">
-                  {isSystemAdmin
-                    ? 'System Admin'
-                    : isSocOperator
-                      ? 'SOC Operator'
-                      : isAuditor
-                        ? 'Auditor (Read-only)'
-                        : isAdmin
-                          ? 'Administrator'
-                          : 'Standard User'}
+                  {roleLabel}
                 </div>
                 <div className="truncate font-mono text-[0.625rem] text-ink-500">
                   {session.dataSource}
@@ -716,6 +766,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         canCreateConnections={canCreateConnections}
         canManageUsers={canManageUsers}
         canManageGroups={canManageGroups}
+        canManageRoles={canManageRoles}
       />
 
       {passwordModalOpen && (

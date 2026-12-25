@@ -147,9 +147,23 @@ kubectl -n guacamole-bastion rollout status deploy/ui deploy/custom-api deploy/g
 | `leader-elector` | `GET :8081/status` (in-cluster) | Reports `podName`, `role`, `holder`, `localHealthy`, `leaseName` |
 | Guacamole Lease | `kubectl -n guacamole-bastion get lease guacamole-active -o wide` | Shows active leader pod |
 | Audit hash chain | `GET /custom-api/audit/verify` (Auditor/Admin token) | Verifies SHA-256 append-only integrity of `guac_ui_audit_events` |
+| Prometheus metrics | `GET /custom-api/metrics` (`METRICS_BEARER_TOKEN` or `audit.read`) | Active tunnels, DB pool size/idle/max, auth attempts/failures/lockouts, SIEM deliveries, SCIM requests, uptime |
 | Recording storage | `GET /custom-api/storage/recordings` (Auditor/Admin token) | Disk usage, oldest/newest recording, retention purge candidates |
 | CNPG metrics | Pod port `:9187/metrics` (Prometheus) | Replication lag, WAL rate, connection count, failover state |
 | CNPG status | `kubectl -n guacamole-bastion get cluster postgres -o wide` | High-level DB health, current primary, ready instances |
+
+Example Prometheus scrape job for `custom-api`:
+
+```yaml
+scrape_configs:
+  - job_name: guacamole-custom-api
+    metrics_path: /custom-api/metrics
+    authorization:
+      type: Bearer
+      credentials: <METRICS_BEARER_TOKEN>
+    static_configs:
+      - targets: ["custom-api.guacamole-bastion.svc.cluster.local:3001"]
+```
 
 ---
 
@@ -174,5 +188,5 @@ By default, Kubernetes Services (`externalTrafficPolicy: Cluster`) SNAT incoming
 - **Production Ingress (`prod`, `ha`)**:
   1. Set `externalTrafficPolicy: Local` on your Ingress Controller's `LoadBalancer` / `NodePort` Service.
   2. Enable forwarded headers on the Ingress Controller (e.g., `use-forwarded-headers: "true"` for `ingress-nginx`).
-  3. The `ui` Nginx container runs `real_ip_recursive on` across RFC1918/loopback proxy CIDRs and forwards the unwrapped `X-Real-IP` to `custom-api`.
-- **External Reverse Proxy / Cloudflare**: Put your proxy's CIDR in `set_real_ip_from` inside `frontend/nginx/default.conf.template` (or ensure your Ingress terminates Cloudflare's `CF-Connecting-IP` into `X-Forwarded-For`).
+  3. The `ui` Nginx container generates `/tmp/trusted_proxies.conf` from `TRUSTED_PROXY_CIDRS` at startup (defaulting to loopback + RFC1918 CIDRs) with `real_ip_recursive on` and forwards the unwrapped `X-Real-IP` to `custom-api`.
+- **External Reverse Proxy / Cloudflare**: Set `TRUSTED_PROXY_CIDRS` in `k8s/base/configmap.yaml` to your proxy's CIDR(s) (or `none` for direct-LAN deployments without a reverse proxy), or ensure your Ingress terminates Cloudflare's `CF-Connecting-IP` into `X-Forwarded-For`.

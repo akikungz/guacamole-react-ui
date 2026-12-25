@@ -3,11 +3,14 @@ mod cluster;
 mod config;
 mod elector;
 mod error;
+mod metrics;
 mod models;
 mod netsec;
 mod ratelimit;
+mod rbac;
 mod routes;
 mod state;
+mod tls;
 
 use std::time::Duration;
 
@@ -60,6 +63,8 @@ async fn capabilities(State(state): State<AppState>, AuthUser(user): AuthUser) -
         "canManageTemplates": user.can_manage_templates,
         "isAnonymous": user.is_anonymous,
         "groups": user.groups,
+        "roles": user.roles,
+        "permissions": user.permissions,
         "vaultKeyExplicit": if user.is_admin { Some(state.config.vault_key_explicit) } else { None }
     }))
 }
@@ -96,7 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Connect to PostgreSQL with retries (handles container startup ordering cleanly).
     let db = loop {
         match PgPoolOptions::new()
-            .max_connections(10)
+            .max_connections(cfg.db_max_connections)
             .acquire_timeout(Duration::from_secs(3))
             .idle_timeout(Duration::from_secs(30))
             .max_lifetime(Duration::from_secs(300))
@@ -130,7 +135,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_routes = Router::new()
         .route("/livez", get(livez))
         .route("/health", get(health))
+        .route("/metrics", get(metrics::prometheus_metrics))
         .route("/me/capabilities", get(capabilities))
+        .route("/roles/permissions", get(routes::roles::list_permissions))
+        .route(
+            "/roles",
+            get(routes::roles::list_roles).post(routes::roles::create_role),
+        )
+        .route(
+            "/roles/{id}",
+            axum::routing::put(routes::roles::update_role)
+                .delete(routes::roles::delete_role),
+        )
+        .route(
+            "/roles/{id}/assignments",
+            axum::routing::put(routes::roles::update_role_assignments),
+        )
+        .route(
+            "/roles/by-subject/{subject_type}/{subject_name}",
+            get(routes::roles::get_subject_roles)
+                .put(routes::roles::update_subject_roles),
+        )
         .route("/auth/providers", get(routes::sso::list_public_auth_providers))
         .route("/auth/oidc/{id}/login", get(routes::sso::oidc_login_start))
         .route("/auth/oidc/{id}/callback", get(routes::sso::oidc_callback))

@@ -22,3 +22,7 @@ data:
   POSTGRESQL_AUTO_CREATE_ACCOUNTS: "true"
   CORS_ORIGIN: ""
   RUST_LOG: guacamole_custom_api=info,tower_http=info
+  DB_MAX_CONNECTIONS: "10"
+  TRUSTED_PROXY_CIDRS: "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+  # Optional enterprise overrides (mount a PEM bundle ConfigMap/Secret and point CUSTOM_CA_CERT_PATH to it):
+  # CUSTOM_CA_CERT_PATH: /etc/ssl/custom/corp-root-ca.pem

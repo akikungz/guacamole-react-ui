@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use axum::{
     Json,
@@ -22,17 +22,20 @@ use uuid::Uuid;
 
 use crate::{
     auth::{extract_client_ip, is_user_disabled_in_db},
+    cluster::broadcast_policy_invalidate,
+    config::Config,
     error::{ApiError, ApiResult},
     netsec::validate_outbound_url,
     routes::{
         audit::record_audit_event,
         credentials::{decrypt_secret_with_config, encrypt_secret},
         identity::{
-            IdentityProviderConfig, build_ldap_url, upsert_guac_group, upsert_guac_membership,
-            upsert_guac_user,
+            IdentityProviderConfig, build_ldap_url, reconcile_provider_group_memberships,
+            upsert_guac_group, upsert_guac_user,
         },
     },
     state::AppState,
+    tls::{build_reqwest_client, build_rustls_client_config},
 };
 
 pub const INTERNAL_AUTH_HEADER: &str = "X-Bastion-Auth-User";
@@ -198,6 +201,8 @@ pub fn extract_oidc_claims(
 
 pub(crate) async fn jit_provision_user_and_groups(
     state: &AppState,
+    provider_id: &str,
+    reconcile_groups: bool,
     username: &str,
     full_name: Option<&str>,
     email: Option<&str>,
@@ -210,15 +215,28 @@ pub(crate) async fn jit_provision_user_and_groups(
     }
     let mut tx: Transaction<'_, Postgres> = state.db.begin().await?;
     let (user_entity_id, _) = upsert_guac_user(&mut tx, username, full_name, email, false).await?;
+    let mut current_group_ids: HashSet<i32> = HashSet::new();
     for g in groups {
         let trimmed = g.trim();
         if trimmed.is_empty() || trimmed.len() > 128 {
             continue;
         }
         let (_, group_id, _) = upsert_guac_group(&mut tx, trimmed).await?;
-        let _ = upsert_guac_membership(&mut tx, group_id, user_entity_id).await?;
+        current_group_ids.insert(group_id);
     }
+    let (_added, removed) = reconcile_provider_group_memberships(
+        &mut tx,
+        user_entity_id,
+        provider_id,
+        &current_group_ids,
+        reconcile_groups,
+    )
+    .await?;
     tx.commit().await?;
+    if removed > 0 {
+        state.invalidate_policy_cache().await;
+        broadcast_policy_invalidate(state).await;
+    }
     Ok(())
 }
 
@@ -313,7 +331,7 @@ pub async fn try_ldap_login(
         let bind_password = decrypt_secret_with_config(&state.config, &provider.secret_encrypted)
             .unwrap_or_default();
 
-        match ldap_authenticate_single(&cfg, &bind_password, trimmed_user, password).await {
+        match ldap_authenticate_single(&state.config, &cfg, &bind_password, trimmed_user, password).await {
             LdapAttempt::UserNotFound => continue,
             LdapAttempt::InvalidPassword => {
                 matched_any_user = true;
@@ -333,6 +351,8 @@ pub async fn try_ldap_login(
             } => {
                 if let Err(err) = jit_provision_user_and_groups(
                     state,
+                    &provider.id,
+                    cfg.reconcile_groups,
                     &resolved_username,
                     full_name.as_deref(),
                     email.as_deref(),
@@ -397,15 +417,21 @@ enum LdapAttempt {
 }
 
 async fn ldap_authenticate_single(
+    app_cfg: &Config,
     cfg: &IdentityProviderConfig,
     bind_password: &str,
     username: &str,
     password: &str,
 ) -> LdapAttempt {
     let (url, use_starttls) = build_ldap_url(cfg);
+    let tls_cfg = match build_rustls_client_config(app_cfg, Some(&cfg.ca_cert_pem)) {
+        Ok(c) => c,
+        Err(err) => return LdapAttempt::Error(err),
+    };
     let settings = LdapConnSettings::new()
         .set_conn_timeout(Duration::from_secs(8))
-        .set_starttls(use_starttls);
+        .set_starttls(use_starttls)
+        .set_config(tls_cfg.clone());
 
     let (conn, mut ldap) = match LdapConnAsync::with_settings(settings, &url).await {
         Ok(pair) => pair,
@@ -529,7 +555,8 @@ async fn ldap_authenticate_single(
     // Verify user password on a fresh LDAP connection.
     let user_settings = LdapConnSettings::new()
         .set_conn_timeout(Duration::from_secs(8))
-        .set_starttls(use_starttls);
+        .set_starttls(use_starttls)
+        .set_config(tls_cfg);
     let (u_conn, mut u_ldap) = match LdapConnAsync::with_settings(user_settings, &url).await {
         Ok(pair) => pair,
         Err(err) => return LdapAttempt::Error(format!("LDAP auth connection failed: {err}")),
@@ -627,15 +654,32 @@ fn derive_redirect_uri(
     format!("{proto}://{host}/custom-api/auth/oidc/{provider_id}/callback")
 }
 
-async fn fetch_oidc_discovery(state: &AppState, issuer_url: &str) -> ApiResult<Value> {
+fn oidc_http_client(
+    state: &AppState,
+    ca_cert_pem: &str,
+    timeout: Duration,
+) -> ApiResult<reqwest::Client> {
+    if ca_cert_pem.trim().is_empty() {
+        Ok(state.http.clone())
+    } else {
+        build_reqwest_client(&state.config, Some(ca_cert_pem), timeout)
+            .map_err(|e| ApiError::UpstreamAuth(format!("OIDC TLS configuration error: {e}")))
+    }
+}
+
+async fn fetch_oidc_discovery(
+    state: &AppState,
+    issuer_url: &str,
+    ca_cert_pem: &str,
+) -> ApiResult<Value> {
     let issuer = issuer_url.trim().trim_end_matches('/');
     let discovery_url = format!("{issuer}/.well-known/openid-configuration");
     let validated_url =
         validate_outbound_url(&discovery_url, state.config.allow_unsafe_outbound_urls)
             .await
             .map_err(|e| ApiError::UpstreamAuth(format!("OIDC discovery blocked: {e}")))?;
-    let resp = state
-        .http
+    let client = oidc_http_client(state, ca_cert_pem, Duration::from_secs(10))?;
+    let resp = client
         .get(validated_url)
         .timeout(Duration::from_secs(10))
         .send()
@@ -701,7 +745,7 @@ pub async fn oidc_login_start(
         return sso_error_redirect("OIDC provider is missing a Client ID.");
     }
 
-    let discovery = match fetch_oidc_discovery(&state, &cfg.issuer_url).await {
+    let discovery = match fetch_oidc_discovery(&state, &cfg.issuer_url, &cfg.ca_cert_pem).await {
         Ok(d) => d,
         Err(err) => return sso_error_redirect(&err.to_string()),
     };
@@ -792,6 +836,7 @@ fn select_jwk<'a>(jwks: &'a JwkSet, kid: Option<&str>) -> Option<&'a Jwk> {
 
 async fn verify_id_token(
     state: &AppState,
+    ca_cert_pem: &str,
     id_token: &str,
     jwks_uri: &str,
     expected_issuer: &str,
@@ -807,8 +852,8 @@ async fn verify_id_token(
         )));
     }
 
-    let jwks_resp = state
-        .http
+    let client = oidc_http_client(state, ca_cert_pem, Duration::from_secs(10))?;
+    let jwks_resp = client
         .get(jwks_uri)
         .timeout(Duration::from_secs(10))
         .send()
@@ -920,7 +965,8 @@ pub async fn oidc_callback(
         Err(_) => return sso_error_redirect("Unable to decrypt OIDC client secret."),
     };
 
-    let discovery = match fetch_oidc_discovery(&state, &cfg.issuer_url).await {
+    state.metrics.inc_auth_attempt();
+    let discovery = match fetch_oidc_discovery(&state, &cfg.issuer_url, &cfg.ca_cert_pem).await {
         Ok(d) => d,
         Err(err) => return sso_error_redirect(&err.to_string()),
     };
@@ -950,8 +996,11 @@ pub async fn oidc_callback(
         form_params.push(("client_secret", client_secret.as_str()));
     }
 
-    let token_resp = match state
-        .http
+    let oidc_client = match oidc_http_client(&state, &cfg.ca_cert_pem, Duration::from_secs(15)) {
+        Ok(c) => c,
+        Err(err) => return sso_error_redirect(&err.to_string()),
+    };
+    let token_resp = match oidc_client
         .post(token_endpoint)
         .timeout(Duration::from_secs(15))
         .form(&form_params)
@@ -960,6 +1009,7 @@ pub async fn oidc_callback(
     {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
+            state.metrics.inc_auth_failure();
             tracing::warn!(provider = %row.name, status = %r.status(), "OIDC token exchange rejected");
             record_audit_event(
                 &state,
@@ -990,6 +1040,7 @@ pub async fn oidc_callback(
 
     let claims = match verify_id_token(
         &state,
+        &cfg.ca_cert_pem,
         id_token,
         &jwks_uri,
         expected_issuer,
@@ -1000,6 +1051,7 @@ pub async fn oidc_callback(
     {
         Ok(c) => c,
         Err(err) => {
+            state.metrics.inc_auth_failure();
             tracing::warn!(provider = %row.name, error = %err, "OIDC ID token verification failed");
             record_audit_event(
                 &state,
@@ -1026,8 +1078,7 @@ pub async fn oidc_callback(
             discovery.get("userinfo_endpoint").and_then(Value::as_str),
             token_json.get("access_token").and_then(Value::as_str),
         )
-            && let Ok(ui_resp) = state
-                .http
+            && let Ok(ui_resp) = oidc_client
                 .get(userinfo_url)
                 .bearer_auth(access_token)
                 .timeout(Duration::from_secs(10))
@@ -1057,6 +1108,8 @@ pub async fn oidc_callback(
 
     if let Err(err) = jit_provision_user_and_groups(
         &state,
+        &row.id,
+        cfg.reconcile_groups,
         &username,
         full_name.as_deref(),
         email.as_deref(),

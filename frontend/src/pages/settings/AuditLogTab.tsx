@@ -52,6 +52,10 @@ const EVENT_TYPE_OPTIONS = [
   { id: 'USER_DELETED', label: 'User deleted' },
   { id: 'USER_PASSWORD_CHANGED', label: 'Password changed' },
   { id: 'PERMISSIONS_UPDATED', label: 'Permissions updated' },
+  { id: 'ROLE_CREATED', label: 'Role created' },
+  { id: 'ROLE_UPDATED', label: 'Role updated' },
+  { id: 'ROLE_DELETED', label: 'Role deleted' },
+  { id: 'ROLE_ASSIGNMENTS_UPDATED', label: 'Role assignments updated' },
   { id: 'GROUP_MEMBERSHIP_UPDATED', label: 'Group membership updated' },
   { id: 'POLICY_UPDATED', label: 'Policy updated' },
   { id: 'POLICY_RESET', label: 'Policy reset' },
@@ -78,6 +82,7 @@ function eventBadgeClass(type: string): string {
   if (
     type.startsWith('POLICY_') ||
     type.startsWith('BRANDING_') ||
+    type.startsWith('ROLE_') ||
     type === 'PERMISSIONS_UPDATED' ||
     type === 'USER_DELETED'
   ) {
@@ -93,8 +98,19 @@ function parseDateBoundary(dateStr: string, endOfDay: boolean): number | undefin
   return Number.isFinite(ms) ? ms : undefined
 }
 
-export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
-  const [subTab, setSubTab] = useState<'events' | 'sinks'>('events')
+export function AuditLogTab({
+  isAdmin = false,
+  canReadAudit = true,
+  canExportAudit = true,
+  canManageSiem,
+}: {
+  isAdmin?: boolean
+  canReadAudit?: boolean
+  canExportAudit?: boolean
+  canManageSiem?: boolean
+}) {
+  const showSiemTab = canManageSiem ?? isAdmin
+  const [subTab, setSubTab] = useState<'events' | 'sinks'>(canReadAudit ? 'events' : 'sinks')
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [eventType, setEventType] = useState('')
@@ -118,11 +134,13 @@ export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       }),
+    enabled: canReadAudit,
   })
 
   const verifyQuery = useQuery({
     queryKey: ['governance-audit-verify'],
     queryFn: verifyAuditChain,
+    enabled: canReadAudit,
   })
 
   const events = query.data?.items ?? []
@@ -164,7 +182,7 @@ export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
 
   return (
     <div className="space-y-4">
-      {isAdmin && (
+      {showSiemTab && canReadAudit && (
         <div
           role="tablist"
           aria-label="Audit and SIEM sections"
@@ -201,7 +219,7 @@ export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
         </div>
       )}
 
-      {isAdmin && subTab === 'sinks' ? (
+      {(showSiemTab && subTab === 'sinks') || !canReadAudit ? (
         <LogSinksSection />
       ) : (
         <>
@@ -333,15 +351,17 @@ export function AuditLogTab({ isAdmin = false }: { isAdmin?: boolean }) {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={total === 0 || exporting}
-            onClick={() => void handleExport()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
-          >
-            <DownloadIcon className="w-3.5 h-3.5 text-ink-400" />
-            {exporting ? 'Exporting…' : 'Export CSV'}
-          </button>
+          {canExportAudit && (
+            <button
+              type="button"
+              disabled={total === 0 || exporting}
+              onClick={() => void handleExport()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink-850 px-3 py-1.5 text-xs font-medium text-ink-200 border hairline hover:bg-ink-800 hover:text-ink-50 disabled:opacity-40"
+            >
+              <DownloadIcon className="w-3.5 h-3.5 text-ink-400" />
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

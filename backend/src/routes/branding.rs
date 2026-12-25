@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 
 use crate::{
-    auth::{AdminUser, extract_client_ip},
+    auth::{BrandingManageUser, extract_client_ip},
     error::ApiResult,
     models::{BrandingResponse, UpdateBrandingRequest},
     routes::audit::record_audit_event,
@@ -77,7 +77,7 @@ pub async fn get_branding(State(state): State<AppState>) -> ApiResult<Json<Brand
 pub async fn update_branding(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    BrandingManageUser(user): BrandingManageUser,
     Json(payload): Json<UpdateBrandingRequest>,
 ) -> ApiResult<Json<BrandingResponse>> {
     payload.validate()?;
@@ -137,7 +137,7 @@ pub async fn update_branding(
 pub async fn reset_branding(
     State(state): State<AppState>,
     headers: HeaderMap,
-    AdminUser(user): AdminUser,
+    BrandingManageUser(user): BrandingManageUser,
 ) -> ApiResult<Json<BrandingResponse>> {
     let row: BrandingRow = sqlx::query_as(
         r#"

@@ -26,6 +26,18 @@ pub struct AuthenticatedUser {
     pub can_manage_templates: bool,
     pub is_anonymous: bool,
     pub groups: Vec<String>,
+    pub roles: Vec<String>,
+    pub permissions: Vec<String>,
+}
+
+impl AuthenticatedUser {
+    pub fn has_permission(&self, perm: &str) -> bool {
+        self.is_admin || self.permissions.iter().any(|p| p == perm)
+    }
+
+    pub fn has_any_permission(&self, perms: &[&str]) -> bool {
+        self.is_admin || perms.iter().any(|perm| self.permissions.iter().any(|p| p == *perm))
+    }
 }
 
 /// Axum extractor for any valid Guacamole user.
@@ -34,20 +46,24 @@ pub struct AuthUser(pub AuthenticatedUser);
 
 /// Axum extractor requiring Guacamole system ADMINISTER permission.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AdminUser(pub AuthenticatedUser);
 
 /// Axum extractor requiring ADMINISTER, Auditor group membership, or SOC Operator group membership
 /// (strictly for read-only audit, session history, and recording playback routes).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AuditorUser(pub AuthenticatedUser);
 
 /// Axum extractor requiring ADMINISTER or SOC Operator group membership
 /// (for monitoring and force-disconnecting active sessions).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct SocOperatorUser(pub AuthenticatedUser);
 
 /// Axum extractor requiring ADMINISTER or CREATE_CONNECTION permission.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct TemplateEditorUser(pub AuthenticatedUser);
 
 #[derive(Deserialize)]
@@ -316,25 +332,27 @@ pub async fn verify_token_str(
         fetch_user_effective_groups(&state.db, &username).await
     };
 
-    let (auditor_groups, soc_operator_groups) = match state.get_security_policy().await {
-        Ok(policy) => (policy.auditor_groups, policy.soc_operator_groups),
-        Err(err) => {
-            tracing::warn!(error = %err, "Failed to load dynamic RBAC groups from policy; falling back to config defaults");
-            (
-                state.config.auditor_groups.clone(),
-                state.config.soc_operator_groups.clone(),
-            )
-        }
+    let (roles, permissions) = if is_anonymous {
+        (Vec::new(), Vec::new())
+    } else {
+        crate::rbac::resolve_user_rbac(
+            &state.db,
+            &username,
+            &groups,
+            is_admin,
+            can_manage_templates,
+        )
+        .await
     };
 
-    let in_auditor_group = groups
-        .iter()
-        .any(|g| auditor_groups.iter().any(|ag| g.eq_ignore_ascii_case(ag)));
-    let in_soc_group = groups
-        .iter()
-        .any(|g| soc_operator_groups.iter().any(|sg| g.eq_ignore_ascii_case(sg)));
-    let is_soc_operator = is_admin || in_soc_group;
-    let is_auditor = is_admin || in_auditor_group || in_soc_group;
+    let has_perm = |perm: &str| is_admin || permissions.iter().any(|p| p == perm);
+    let is_soc_operator = is_admin
+        || has_perm(crate::rbac::PERM_SESSIONS_VIEW)
+        || has_perm(crate::rbac::PERM_SESSIONS_TERMINATE);
+    let is_auditor = is_admin
+        || has_perm(crate::rbac::PERM_AUDIT_READ)
+        || has_perm(crate::rbac::PERM_HISTORY_READ);
+    let can_manage_templates = is_admin || has_perm(crate::rbac::PERM_TEMPLATES_MANAGE);
 
     let user = AuthenticatedUser {
         username,
@@ -345,6 +363,8 @@ pub async fn verify_token_str(
         can_manage_templates,
         is_anonymous,
         groups,
+        roles,
+        permissions,
     };
 
     let ttl = Duration::from_secs(state.config.auth_cache_ttl_secs);
@@ -502,6 +522,111 @@ impl FromRequestParts<AppState> for TemplateEditorUser {
         Ok(TemplateEditorUser(user))
     }
 }
+
+macro_rules! define_perm_extractor {
+    ($name:ident, [$($perm:expr),+ $(,)?], $msg:expr) => {
+        #[derive(Debug, Clone)]
+        pub struct $name(pub AuthenticatedUser);
+
+        impl FromRequestParts<AppState> for $name {
+            type Rejection = ApiError;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &AppState,
+            ) -> Result<Self, Self::Rejection> {
+                let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+                if !user.has_any_permission(&[$($perm),+]) {
+                    return Err(ApiError::Forbidden($msg.into()));
+                }
+                Ok($name(user))
+            }
+        }
+    };
+}
+
+define_perm_extractor!(
+    AuditReadUser,
+    [crate::rbac::PERM_AUDIT_READ],
+    "audit.read or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    AuditExportUser,
+    [crate::rbac::PERM_AUDIT_EXPORT],
+    "audit.export or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    HistoryReadUser,
+    [crate::rbac::PERM_HISTORY_READ],
+    "history.read or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    RecordingsPlayUser,
+    [crate::rbac::PERM_RECORDINGS_PLAY],
+    "recordings.play or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    RecordingsManageUser,
+    [crate::rbac::PERM_RECORDINGS_MANAGE],
+    "recordings.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    RecordingStorageReadUser,
+    [
+        crate::rbac::PERM_AUDIT_READ,
+        crate::rbac::PERM_SECURITY_MANAGE,
+        crate::rbac::PERM_RECORDINGS_MANAGE,
+    ],
+    "audit.read, security.manage, recordings.manage, or Administrator permission is required."
+);
+define_perm_extractor!(
+    SessionsViewUser,
+    [
+        crate::rbac::PERM_SESSIONS_VIEW,
+        crate::rbac::PERM_SESSIONS_TERMINATE,
+    ],
+    "sessions.view, sessions.terminate, or Administrator permission is required."
+);
+define_perm_extractor!(
+    SessionsTerminateUser,
+    [crate::rbac::PERM_SESSIONS_TERMINATE],
+    "sessions.terminate or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    VaultManageUser,
+    [crate::rbac::PERM_VAULT_MANAGE],
+    "vault.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    TemplatesManageUser,
+    [crate::rbac::PERM_TEMPLATES_MANAGE],
+    "templates.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    SiemManageUser,
+    [crate::rbac::PERM_SIEM_MANAGE],
+    "siem.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    SecurityManageUser,
+    [crate::rbac::PERM_SECURITY_MANAGE],
+    "security.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    IdentityManageUser,
+    [crate::rbac::PERM_IDENTITY_MANAGE],
+    "identity.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    BrandingManageUser,
+    [crate::rbac::PERM_BRANDING_MANAGE],
+    "branding.manage or Administrator permission is required for this action."
+);
+define_perm_extractor!(
+    RolesManageUser,
+    [crate::rbac::PERM_ROLES_MANAGE],
+    "roles.manage or Administrator permission is required for this action."
+);
 
 #[cfg(test)]
 mod tests {

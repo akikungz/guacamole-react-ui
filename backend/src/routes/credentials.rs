@@ -17,7 +17,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthenticatedUser, TemplateEditorUser, extract_client_ip},
+    auth::{AuthenticatedUser, VaultManageUser, extract_client_ip},
     error::{ApiError, ApiResult},
     models::{CredentialBindingsResponse, SharedCredentialDto, UpsertCredentialRequest},
     routes::audit::record_audit_event,
@@ -345,7 +345,7 @@ pub struct BindingsQuery {
 /// Lists shared account metadata filtered by per-credential ACL (never returns raw secrets).
 pub async fn list_credentials(
     State(state): State<AppState>,
-    TemplateEditorUser(user): TemplateEditorUser,
+    VaultManageUser(user): VaultManageUser,
 ) -> ApiResult<Json<Vec<SharedCredentialDto>>> {
     let rows: Vec<CredentialSummaryRow> = sqlx::query_as(
         r#"
@@ -396,7 +396,7 @@ pub async fn list_credentials(
 /// GET /custom-api/credentials/bindings?dataSource=postgresql
 pub async fn list_credential_bindings(
     State(state): State<AppState>,
-    TemplateEditorUser(user): TemplateEditorUser,
+    VaultManageUser(user): VaultManageUser,
     Query(query): Query<BindingsQuery>,
 ) -> ApiResult<Json<CredentialBindingsResponse>> {
     let ds = if query.data_source.trim().is_empty() {
@@ -466,7 +466,7 @@ async fn fetch_credential_summary(
 pub async fn create_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    VaultManageUser(user): VaultManageUser,
     Json(payload): Json<UpsertCredentialRequest>,
 ) -> ApiResult<(StatusCode, Json<SharedCredentialDto>)> {
     payload.validate(true)?;
@@ -615,7 +615,7 @@ async fn delete_guac_conn_params(
 pub async fn update_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    VaultManageUser(user): VaultManageUser,
     Path(id): Path<String>,
     Json(payload): Json<UpsertCredentialRequest>,
 ) -> ApiResult<Json<SharedCredentialDto>> {
@@ -831,7 +831,7 @@ pub async fn update_credential(
 pub async fn delete_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
-    TemplateEditorUser(user): TemplateEditorUser,
+    VaultManageUser(user): VaultManageUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let mut tx = state.db.begin().await?;
@@ -1196,6 +1196,8 @@ mod tests {
             can_manage_templates: true,
             is_anonymous: false,
             groups: vec![],
+            roles: vec![],
+            permissions: vec![],
         };
         let owner = AuthenticatedUser {
             username: "alice".into(),
@@ -1206,6 +1208,8 @@ mod tests {
             can_manage_templates: true,
             is_anonymous: false,
             groups: vec!["infra-ops".into()],
+            roles: vec![],
+            permissions: vec![],
         };
         let allowed_by_group = AuthenticatedUser {
             username: "bob".into(),
@@ -1216,6 +1220,8 @@ mod tests {
             can_manage_templates: true,
             is_anonymous: false,
             groups: vec!["dba-team".into()],
+            roles: vec![],
+            permissions: vec![],
         };
         let outsider = AuthenticatedUser {
             username: "eve".into(),
@@ -1226,6 +1232,8 @@ mod tests {
             can_manage_templates: true,
             is_anonymous: false,
             groups: vec!["dev".into()],
+            roles: vec![],
+            permissions: vec![],
         };
 
         let users = vec!["carol".to_string()];

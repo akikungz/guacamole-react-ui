@@ -66,10 +66,17 @@ openssl rand -hex 32
   - From **`guacd`** to target hosts: `22/tcp` (SSH), `3389/tcp` (RDP), `5900/tcp` (VNC), `23/tcp` (Telnet), `6443/tcp` (Kubernetes API)—open only the protocols you enable.
   - From **`custom-api`** to external services (when enabled): `443/tcp` (OIDC / SAML / Webhook SIEM), `389/636` (LDAP / LDAPS), `514` or `6514` (Syslog UDP/TCP).
 - **Preserving real client IPs in Audit Log**:
-  - [`frontend/nginx/default.conf.template`](../frontend/nginx/default.conf.template) already configures `set_real_ip_from` for loopback and RFC1918 ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) with `real_ip_recursive on` and forwards `X-Real-IP` to `custom-api`.
+  - The `ui` Nginx container generates `/tmp/trusted_proxies.conf` at startup from `TRUSTED_PROXY_CIDRS` (default: `127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`) with `real_ip_recursive on` and forwards `X-Real-IP` to `custom-api`. Set `TRUSTED_PROXY_CIDRS=none` for direct-LAN deployments without a reverse proxy, or list only your exact proxy/Ingress CIDRs.
   - **Behind a reverse proxy (Docker Compose)**: Forward `X-Forwarded-For` and `X-Forwarded-Proto` to `ui`.
   - **Kubernetes Ingress**: Set `externalTrafficPolicy: Local` on the Ingress Controller Service and enable forwarded headers (e.g., `use-forwarded-headers: "true"` in `ingress-nginx`).
   - **Kubernetes NodePort**: Set `externalTrafficPolicy: Local` on `Service/ui` and run a `ui` pod on every node receiving traffic (see `k8s/overlays/ha-dev/patch-ha-dev.yaml`).
+
+### 2.3 Enterprise PKI, Metrics & Database Pool Tuning (Optional)
+
+- **Custom / Private Root CA**: `custom-api` trusts both WebPKI public roots and OS native roots (`/etc/ssl/certs`). To trust an internal corporate CA globally across OIDC, SAML metadata, LDAPS/StartTLS, Webhook SIEM, and Syslog-TLS, mount your PEM bundle into `custom-api` and set `CUSTOM_CA_CERT_PATH=/etc/ssl/custom/corp-root-ca.pem` (or paste a per-provider/per-sink **Custom CA Certificate PEM** directly inside the Admin UI).
+- **Prometheus Metrics**: `GET /custom-api/metrics` exposes Prometheus text exposition format (`0.0.4`). Set `METRICS_BEARER_TOKEN` (recommended) for scraper authentication via `Authorization: Bearer <token>`, or scrape with a `Guacamole-Token` holding `audit.read` / `ADMINISTER`.
+- **Database Pool Size**: Tune `DB_MAX_CONNECTIONS` (default `10`, clamped `2..=100`) for large HA deployments.
+- **Enterprise Custom Roles (RBAC)**: Built-in system roles (`Auditor`, `SOC Analyst (L1)`, `SOC Operator (L2)`, `PAM / Vault Operator`, `Security & SIEM Admin`, `Identity Admin`) and custom roles with 14 granular permissions are managed under **Administration → Roles** (and directly inside each User / User Group editor).
 
 ### 2.3 DNS & TLS / HTTPS
 
