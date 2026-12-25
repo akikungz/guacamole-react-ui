@@ -22,9 +22,9 @@ patches:
   # - path: ../prod/patch-oidc.yaml
 
 # Pin release image tags here (overrides ui, custom-api, and guacamole's leader-elector sidecar).
-# Use a stable SemVer tag (e.g. 1.0.0) in production, or add `digest: sha256:...` for strict immutability.
+# Use a stable SemVer tag (e.g. 1.1.0) in production, or add `digest: sha256:...` for strict immutability.
 images:
   - name: ghcr.io/akikungz/guacamole-react-ui
-    newTag: 1.0.1
+    newTag: 1.1.0
   - name: ghcr.io/akikungz/guacamole-react-ui-custom-api
-    newTag: 1.0.1
+    newTag: 1.1.0

@@ -107,6 +107,12 @@ Keep `bastion-secrets.POSTGRES_PASSWORD` and `postgres-app-secret.password` sync
 
 ## 4. Zero-Downtime Maintenance & Upgrades
 
+### Database Migrations & Rollback Policy
+- `custom-api` automatically applies embedded, forward-only SQLx migrations (`backend/migrations/`) on startup under a PostgreSQL advisory lock (safe for multi-replica HA).
+- **Pre-upgrade backup**: Always take a PostgreSQL backup (`pg_dump` or CNPG `Backup`/snapshot) before any Minor or Major upgrade (for example, `v1.0.x` → `v1.1.0`).
+- **Forward-only rollback policy**: SQLx enforces strict migration history matching (`ignore_missing = false`). Rolling back `custom-api` to an older image whose binary lacks migrations already recorded in `_sqlx_migrations` fails on startup with `MigrateError::VersionMissing`. Downgrading across schema-changing releases requires restoring PostgreSQL from the pre-upgrade backup or PITR snapshot.
+- **`v1.1.0` upgrade note**: Migrations `0015` and `0016` are strictly additive and automatically backfill legacy `auditor_groups`, `soc_operator_groups`, and existing Guacamole `ADMINISTER` holders into `guac_ui_role_assignments`. The legacy `auditor_groups` and `soc_operator_groups` columns are deprecated and no longer evaluated at runtime; manage role assignments via **Settings → Roles** (`/custom-api/roles`).
+
 ### Rolling Image Upgrades
 All deployments in `overlays/ha/` define `PodDisruptionBudget` (`minAvailable: 1`) and `preStop` drain hooks (`sleep 5`):
 ```bash
